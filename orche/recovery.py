@@ -229,3 +229,19 @@ def set_probe(fault, result, scope):
              "limits": "命令级复验；未验证完整依赖下载、编译或业务验收。"}
     fault["probe"] = probe
     return probe
+
+
+def git_observation(fields, pending):
+    """Record only the actual Git error; access denied does not identify the policy owner."""
+    if fields.get("kind")!="item.completed" or not fields.get("exit_code"):
+        return None
+    output = str(fields.get("output") or "").casefold()
+    if "index.lock" not in output or not re.search(r"(?i)\bgit(?:\.exe)?\s",str(fields.get("command",""))):
+        return None
+    category = "lock_exists" if "file exists" in output or "already exists" in output else (
+        "write_denied" if "permission denied" in output or "access is denied" in output else "unknown")
+    description = {"lock_exists":"Git 记录锁已存在，需核对占用方。", "write_denied":"Git 索引写入被拒，ACL 与原生保护尚未区分。",
+                   "unknown":"Git 索引锁错误，原因未确认。"}[category]
+    return {"category":category,"role":pending["stage"],"turn":pending["turn"],"sequence":fields.get("sequence"),
+            "exit_code":fields["exit_code"],"log":f"turn-{pending['turn']}.jsonl",
+            "instruction":description+" 核对 worktree、git-dir、锁占用和 HEAD。不要解锁或绕过保护，快照不能替代提交。"}

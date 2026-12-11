@@ -4,7 +4,7 @@ from pathlib import Path
 from time import time
 from uuid import uuid4
 
-from . import network, recovery, steps
+from . import network, recovery, steps, proposal
 from .journal import RunError
 from .knowledge import Knowledge, fact_rows, preview
 from .plans import consume
@@ -44,6 +44,14 @@ TOOL_GUIDE = ("优先使用 CLI、Shell、文件或数据断言、原生测试�
               "仅完成当前角色的工作，其他工种由协调器派发。"
               "需要的命令及其子进程完成后再结束回合，保留可复现的证据。"
               "新生成的文本及重定向日志使用 UTF-8，保留原工具的真实退出码。")
+
+
+class InvalidWorkerReply(ValueError):
+    """A non-adaptive reply did not meet its role schema."""
+
+
+class IncompleteReply(ValueError):
+    """Missing native output or terminal event; never a proposal correction."""
 
 
 class WorkerFailure(RuntimeError):
@@ -98,21 +106,21 @@ def response(stage, raw, *, state=None):
     keys = raw.keys() - {"knowledge"} if isinstance(raw, dict) else set()
     legacy_developer = stage == "develop" and keys == {"summary"}
     if keys != required.keys() and not legacy_developer:
-        raise ValueError("工种输出字段与当前阶段不符。")
+        raise InvalidWorkerReply("工种输出字段与当前阶段不符。")
     if not isinstance(raw["summary"], str) or not raw["summary"].strip() or len(raw["summary"]) > 16000:
-        raise ValueError("工种结果缺少可用摘要或摘要过长。")
+        raise InvalidWorkerReply("工种结果缺少可用摘要或摘要过长。")
     if "verdict" in raw and raw["verdict"] not in required["verdict"]["enum"]:
-        raise ValueError("工种裁定无效。")
+        raise InvalidWorkerReply("工种裁定无效。")
     if stage == "test":
         checks = raw["checks"]
         if not isinstance(checks, list) or len(checks) > 32 or any(type(item) is not int or item < 1 for item in checks):
-            raise ValueError("Tester 的测试命令序号无效。")
+            raise InvalidWorkerReply("Tester 的测试命令序号无效。")
     if stage == "replan" and raw["next_step"] not in required["next_step"]["enum"]:
-        raise ValueError("Planner 更新后的下一阶段无效。")
+        raise InvalidWorkerReply("Planner 更新后的下一阶段无效。")
     if "files" in raw and (not isinstance(raw["files"], list) or len(raw["files"]) > 500 or
                            any(not isinstance(path, str) or not path.strip() or len(path) > 1024
                                for path in raw["files"])):
-        raise ValueError("开发文件清单无效。")
+        raise InvalidWorkerReply("开发文件清单无效。")
     if "knowledge" in raw:
         return {**raw, "knowledge": fact_rows(raw["knowledge"])}
     return raw
@@ -129,6 +137,11 @@ def prompt(state, *, command_log=None, network_context=None, skill_context=None,
     }
     if adaptive and stage == "develop":
         material["已绑定总体计划"] = str(folder / ("PLAN.md" if state.get("plan_document") else "run.json")) if folder else "运行账本"
+    if adaptive and stage in steps.PLANNER:
+        if feedback := proposal.feedback(state):
+            material["提案纠正（最新错误与前序错误分列）"] = feedback
+        if state.get("git_diagnostic"):
+            material["Git 最近写入故障（只读观察，不代表本轮已修复）"] = state["git_diagnostic"]
     if state.get("preceding_stage") and stage in steps.PLANNER:
         material["同工程前序阶段（按需核查）"] = state["preceding_stage"]
         material["前序适用范围"] = ("当前实际工作区为新开发基线。前序为内部完成，外部验收未知。"
@@ -329,7 +342,17 @@ def advance(state, output):
 
 def commit_result(journal, state, row, *, apply=True):
     stage, output = row["stage"], row["result"]
+    if any(old["turn"]==row["turn"] and old["stage"]==stage
+            and old["outcome"] in {"completed","recovered"} for old in state["history"]):
+        return
     historical = output.get("evidence", {}).get("recovered") == "adaptive_unsettled"
+    decision = None
+    if apply and "progress" in state and stage in steps.PLANNER:
+        submitted = {key:output[key] for key in steps.FIELDS}
+        if output.get("patch") is not None:
+            submitted["patch"] = output["patch"]
+        # Validate before mutating the ledger, even on a direct settlement replay.
+        decision = steps.decision(state, submitted)
     state["history"].append(row)
     state.update(pending=None, failures=0, note="", updated_at=time())
     if apply and "progress" in state:
@@ -340,7 +363,12 @@ def commit_result(journal, state, row, *, apply=True):
                 state.update(status="PAUSED", pause_source="acceptance_cleanup",
                              note="原 Planner 回执已保存。未知子进程清理的影响待核查。")
             else:
-                state.update(steps.decision(state, {key: output[key] for key in steps.FIELDS}))
+                if output.get("patch") is not None:
+                    normalized = [{k:s[k] for k in steps.STEP_FIELDS} for s in decision["progress"]["steps"]]
+                    row["applied_patch"] = {"base":proposal.base(state), "steps":normalized,
+                                             "revision":decision["progress"]["revision"]}
+                state.update(decision)
+                state.pop("correction", None)
                 row["decision_applied"] = True
                 if state["status"] == "COMPLETED":
                     state["results"]["accept"] = output | {"verdict": "pass"}
@@ -372,7 +400,7 @@ def commit_result(journal, state, row, *, apply=True):
         journal.workspaces.request_sweep()
     if apply and not historical:
         sync_skills(journal, state)
-    if apply and not historical and output.get("knowledge"):
+    if apply and not historical and not row.get("superseded_by_update") and output.get("knowledge"):
         try:
             Knowledge(journal).record_turn(state, row)
         except (OSError, ValueError, KeyError) as error:
@@ -519,6 +547,10 @@ def _drive(journal, state, worker, notify, started, should_stop, network_context
             prior["process"] and not worker.quiescent(prior["process"])
         ):
             return pause(journal, state, "上次进程尚未确认退出，项目保持暂停。", "unverified_exit")
+    if state["status"] == "PAUSED" and state.get("pause_source") == "proposal_exhausted" and state.get("correction"):
+        state.setdefault("correction_restarts", []).append(
+            {"after":state["turns"], "reason":"explicit_resume", "checkpoint_at":time()})
+        state.pop("correction")
     state.update(status="RUNNING", failures=0, session=uuid4().hex, updated_at=time())
     if state.get("pause_source") != "acceptance_cleanup":
         state.pop("pause_source", None)
@@ -569,6 +601,10 @@ def _drive(journal, state, worker, notify, started, should_stop, network_context
             selection = role_options(options, ROLES[stage])
             if not selection["enabled"]:
                 return pause(journal, state, f"{ROLES[stage]} 已停用。启用该工种后继续。")
+            chain = state.get("correction") if adaptive and stage in steps.PLANNER else None
+            if chain and (chain["exhausted"] or chain.get("used",0)>=proposal.LIMIT):
+                return pause(journal, state, "Planner 自动纠正额度已用尽。"+chain["errors"][-1]["hint"],
+                             "proposal_exhausted")
             resources = None
             managed = None
             resource_facts = None
@@ -596,6 +632,10 @@ def _drive(journal, state, worker, notify, started, should_stop, network_context
                 pending.update(step_id=active["current"], actual_revision=active["revision"], generation=active["generation"],
                                assignment=active["assignment"] if stage not in steps.PLANNER else None,
                                repair=active["repair"] if stage == "develop" else None)
+            if chain:
+                chain["used"] = chain.get("used",0) + 1
+                pending.update(correction_of=chain["start"], correction_index=chain["used"])
+                state["note"] = f"Planner 正在自动纠正 {chain['used']}/{proposal.LIMIT}。"+chain["errors"][-1]["hint"]
             state["pending"] = pending
             journal.save(state)
         try:
@@ -609,6 +649,7 @@ def _drive(journal, state, worker, notify, started, should_stop, network_context
             journal.events.emit("native", "process.started", state=state, data=identity)
 
         observed_faults = {}
+        git_events = []
         event_scope = {"project": state["project"], "id": state["id"], "pending": pending}
         directory = journal.location(state["id"])
         skills = TurnSkills(journal, Path(state["workspace"]), directory, stage,
@@ -617,6 +658,8 @@ def _drive(journal, state, worker, notify, started, should_stop, network_context
         def activity(fields):
             skills.activity(fields)
             kind = fields.get("kind", "activity")
+            if diagnostic := recovery.git_observation(fields, pending):
+                git_events.append(diagnostic)
             category = recovery.classify(fields)
             evidence_id = journal.events.emit("native", kind, state=event_scope, data=fields,
                                                level="WARNING" if category else "INFO",
@@ -630,10 +673,16 @@ def _drive(journal, state, worker, notify, started, should_stop, network_context
                 observed_faults[category] = (fields, evidence_id)
 
         def save_faults():
+            if git_events:
+                state["git_diagnostic"] = git_events[-1]
+                journal.events.emit("workflow", "git.index_failure", state=state, data=git_events[-1], level="WARNING")
+                git_events.clear()
             for category, (fields, evidence_id) in observed_faults.items():
                 recovery.record(journal, state, fields, category, evidence_id=evidence_id, client=client)
             observed_faults.clear()
 
+        adaptive_planner = adaptive and stage in steps.PLANNER
+        phase, completion = "prepare", None
         try:
             skill_context = skills.context()
             if review := skill_review_rows(state):
@@ -662,6 +711,7 @@ def _drive(journal, state, worker, notify, started, should_stop, network_context
                 "selection": pending["model"], "controller": pending["controller"],
                 "materials": [{"id": item.get("id"), "sha256": item.get("sha256")}
                               for item in state.get("attachment_materials", []) if isinstance(item, dict)]})
+            phase = "worker"
             completion, commands = worker.run(stage, Path(state["workspace"]), material,
                                               schema(stage, adaptive=adaptive, skill_review=bool(review)),
                                               directory, selection | {
@@ -671,19 +721,58 @@ def _drive(journal, state, worker, notify, started, should_stop, network_context
                                                   "skill_binding": bool(skills.session),
                                                   "attachment_materials": list(state.get("attachment_materials", [])) + skills.materials},
                                               launched)
+            phase = "observed"
             save_faults()
             journal.events.emit("workflow", "model.response", state=state, data={
                 "response": completion, "native": getattr(worker, "metadata", {}), "commands": commands},
                 origin="mixed")
+            phase = "response"
             raw = response(stage, completion, state=state)
-        except (OSError, ValueError, WorkerFailure) as error:
-            reason = str(error)
-            safe = error.safe_exit if isinstance(error, WorkerFailure) else (
-                not isinstance(error, OSError) or pending["process"] is None)
-            retryable = error.retryable if isinstance(error, WorkerFailure) else isinstance(error, ValueError)
-            pending["model"].update(getattr(worker, "metadata", {}))
-            kind = error.kind if isinstance(error, WorkerFailure) else "reply_format" if isinstance(error, ValueError) else None
+        except Exception as error:
+            external = isinstance(error, WorkerFailure)
+            invalid = isinstance(error, proposal.ProposalError)
+            ordinary_format = not adaptive_planner and (invalid or isinstance(error, InvalidWorkerReply))
+            technical = adaptive_planner and invalid and phase in {"worker", "response"}
+            native = getattr(worker, "metadata", {}) if phase != "prepare" else {}
+            pending["model"].update(native)
+            safe = error.safe_exit if external else (
+                phase in {"observed","response"} or invalid or isinstance(error, IncompleteReply) or pending["process"] is None)
+            trace = native.get("lifecycle") or {}
+            if technical and pending["process"] and not all(trace.get(k) for k in (
+                    "job_empty_at", "streams_drained_at", "resources_released_at")):
+                safe = False
+            unconfirmed = (not safe or trace.get("cleanup_action")=="unknown_residue"
+                           or native.get("turn_completed") is False or native.get("exit_code") not in (None,0))
+            retryable = error.retryable if external else ordinary_format
+            if external or technical:
+                kind = error.kind
+            elif isinstance(error, IncompleteReply):
+                kind = "incomplete_work"
+            elif ordinary_format:
+                kind = "reply_format"
+            else:
+                kind = "local_io" if isinstance(error, OSError) else "controller_error"
+            reason = str(error) if external or invalid or ordinary_format or isinstance(error, IncompleteReply) else (
+                f"控制器 {phase} 异常（{type(error).__name__}），请核对本回合原件及工作区。")
+            if technical and unconfirmed:
+                kind, technical, reason = "incomplete_work", False, "回合或清理影响尚未确认，不能自动纠正。"
             save_faults()
+            if technical and safe:
+                with journal.handoff(state["id"]):
+                    message = proposal.reject(state, pending, error,
+                        proposal.digest(completion) if phase=="response" else None)
+                    row = {**pending,"outcome":"failed","finished_at":time(),"reason":reason,"failure_kind":kind}
+                    state["history"].append(row)
+                    state.update(pending=None, note=message, updated_at=time())
+                    journal.events.emit("workflow","proposal.rejected",state=state | {"pending":row},
+                        level="WARNING",data={"exit_verified":True, "detail":row["proposal_error"],
+                        "correction_index":row.get("correction_index",0), "model_finished":True})
+                    if consume(journal,state):
+                        row["superseded_by_update"] = state["plan_revision"]
+                    elif state["correction"]["exhausted"]:
+                        return pause(journal,state,message,"proposal_exhausted")
+                    journal.save(state)
+                continue
             evidence_id = journal.events.emit("workflow", "turn.failed", state=state, level="WARNING",
                 data={"reason": reason, "kind": kind, "exit_verified": safe, "native": pending["model"]})
             recovery.record(journal, state, {"reason": reason}, recovery.classify({"reason": reason},
@@ -715,8 +804,6 @@ def _drive(journal, state, worker, notify, started, should_stop, network_context
                 return pause(journal, state, reason, "stop" if kind == "stopped" else "execution")
             if kind == "reply_format":
                 state["note"] = "上个回合已退出，但回复格式需要补正。保留既有工作，仅补齐回执或确实遗漏的工作。"
-                if adaptive and stage in steps.PLANNER and reason:
-                    state["note"] += " 上次校验：" + reason.splitlines()[0][:240]
             journal.save(state)
             continue
         except KeyboardInterrupt:

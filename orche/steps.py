@@ -1,15 +1,26 @@
 """The persisted projection of Planner decisions in a new run."""
-from copy import deepcopy
-import re
 
-from .journal import RunError
+from copy import deepcopy
+
+from . import proposal
+from .proposal import ProposalError as Invalid, identifier, malformed
 
 PLANNER = {"plan", "replan"}
 ACTIONS = ("develop", "repair", "review", "test", "decide", "complete", "pause")
 DISPATCH = {"develop", "repair", "review", "test"}
 STEP_FIELDS = ("id", "title", "goal", "acceptance", "depends_on", "source")
-FIELDS = ("summary", "goal", "steps", "action", "step", "assignment", "accept_step", "basis", "resolve", "reopen")
-IDENT = re.compile(r"[a-z][a-z0-9_-]{0,39}\Z")
+FIELDS = (
+    "summary",
+    "goal",
+    "steps",
+    "action",
+    "step",
+    "assignment",
+    "accept_step",
+    "basis",
+    "resolve",
+    "reopen",
+)
 STRING = {"type": "string"}
 
 GUIDE = """
@@ -18,7 +29,12 @@ GUIDE = """
 每项提供稳定小写 id、标题、目标、可验收条件、依赖 id 和推荐步骤/调整来源。后续保持 id 稳定。
 外部路线可用 M1、M2，阶段内可建议 M1A、M1B。进一步拆分可用 M1A-1、M1A-2，使用 title/source 表明继承与调整。
 描述性标题和 DV01 等原命名照常可用。顺序与通过由实际依赖和证据决定；内部 id 与程序的 Turn 编号独立。
-如需拆分、合并、重排或补充，steps 提交新的完整顺序及来源；无需修订时用 []。
+首次用 steps 提交完整步骤，patch=null。无修改或仅验收、派发时 steps=[] 且 patch=null，不复写已通过条款。
+局部调整用 steps=[]，patch 的 base 原样取本轮 proposal_base，ops 按顺序执行。add 给完整 row，move 用 id，
+两者 after 为插至哪个步骤之后（空串表示最前）。remove 给 id；set 每次改 id 的一个文字 field 及 value；
+depends 给 id 和完整新依赖 ids。不要重复操作同一字段。完整替换仍可用 steps，但不可与增量混用。
+非当前条款为预览，完整原文见 ledger 中 progress.steps。错误提示只作诊断，不能据此推定任何问题已经解决。
+Git 提交受阻时保留快照与真实提交、从提交复建的未决要求。可先推进无依赖的工作；若缺失硬性前置则暂停说明。
 只能实施已确认的总体目标，原计划的建议、配套材料和未决事项不自动成为需求。
 绑定的 PROJECT_BACKGROUND.md 和 ROADMAP.md 可按需从原材料读取，长期目标只作背景，本阶段以执行计划及已应用更新为准。
 action 只选一个：develop（落实一个步骤），repair（真实缺陷返修），review（独立审查），
@@ -39,144 +55,327 @@ reopen 填被当前变更影响而需要重验的已通过步骤 id，说明影�
 
 
 def fresh():
-    return {"goal": "", "steps": [], "current": None, "assignment": "", "issues": [],
-            "revision": 0, "generation": 0, "repair": None}
+    return {
+        "goal": "",
+        "steps": [],
+        "current": None,
+        "assignment": "",
+        "issues": [],
+        "revision": 0,
+        "generation": 0,
+        "repair": None,
+    }
 
 
 def schema_fields():
     properties = {key: STRING for key in ("summary", "goal", "step", "assignment", "accept_step", "basis")}
     definition = {key: STRING for key in STEP_FIELDS if key != "depends_on"}
     definition["depends_on"] = {"type": "array", "items": STRING}
-    properties.update(action={"type": "string", "enum": list(ACTIONS)},
-                      steps={"type": "array", "items": {"type": "object", "properties": definition,
-                                                       "required": list(STEP_FIELDS), "additionalProperties": False}},
-                      resolve={"type": "array", "items": {"type": "integer"}},
-                      reopen={"type": "array", "items": STRING})
+    properties.update(
+        action={"type": "string", "enum": list(ACTIONS)},
+        steps={
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": definition,
+                "required": list(STEP_FIELDS),
+                "additionalProperties": False,
+            },
+        },
+        resolve={"type": "array", "items": {"type": "integer"}},
+        reopen={"type": "array", "items": STRING},
+    )
+    properties["patch"] = proposal.schema(properties["steps"]["items"])
     return properties
 
 
-def text(value, *, optional=False, limit=1600):
-    if not isinstance(value, str) or len(value) > limit or "\0" in value or (not optional and not value.strip()):
-        raise RunError("Planner 的说明或步骤字段缺失、格式无效或过长。")
+def text(value, field, *, optional=False, limit=1600):
+    if (
+        not isinstance(value, str)
+        or len(value) > limit
+        or "\0" in value
+        or (not optional and not value.strip())
+    ):
+        malformed(field, f"{field} 缺失、格式无效或过长（最多 {limit} 字符）。")
+    try:
+        value.encode("utf-8")
+    except UnicodeError:
+        malformed(field, f"{field} 包含无效 UTF-8。")
     return value
 
 
-def identifier(value):
-    if not isinstance(value, str) or not IDENT.fullmatch(value):
-        raise RunError("步骤 ID 必须为稳定的小写标识。")
-    return value
-
-
-def unique(values, normalise):
+def unique(values, field):
     if not isinstance(values, list):
-        raise RunError("步骤、依赖或证据引用需要列表。")
-    values = [normalise(value) for value in values]
-    if len(values) != len(set(values)):
-        raise RunError("步骤、依赖或证据引用重复。")
+        malformed(field, f"{field} 需要列表。")
+    seen = set()
+    for item in values:
+        if field == "resolve":
+            if type(item) is not int or item < 1:
+                malformed(field, "resolve 需要实际回合正整数。")
+        else:
+            identifier(item, field)
+        if item in seen:
+            raise Invalid("DUPLICATE_REFERENCE", field, f"{field} 重复引用 {item}。", reference=item)
+        seen.add(item)
     return values
 
 
-def turn_number(value):
-    if type(value) is not int or value < 1:
-        raise RunError("未决证据需要实际回合号。")
-    return value
-
-
 def graph(rows):
-    specs = {}
     if not isinstance(rows, list):
-        raise RunError("实际步骤需要列表。")
-    for raw in rows:
+        malformed("steps", "实际步骤需要列表。")
+    specs = {}
+    for i, raw in enumerate(rows):
         if not isinstance(raw, dict) or set(raw) != set(STEP_FIELDS):
-            raise RunError("实际步骤字段不完整。")
-        key = identifier(raw["id"])
+            malformed(f"steps[{i}]", "实际步骤字段不完整。")
+        key = identifier(raw["id"], f"steps[{i}].id")
         if key in specs:
-            raise RunError("实际步骤 ID 重复。")
-        spec = {name: text(raw[name], limit=180 if name == "title" else 1600) for name in ("title", "goal", "acceptance", "source")}
-        specs[key] = {"id": key, **spec, "depends_on": unique(raw["depends_on"], identifier)}
-    remaining, ordered = dict(specs), set()
+            raise Invalid("DUPLICATE_STEP", "steps", f"实际步骤 ID {key} 重复。", step_id=key)
+        spec = {
+            name: text(raw[name], f"{key}.{name}", limit=180 if name == "title" else 1600)
+            for name in proposal.TEXT
+        }
+        specs[key] = {"id": key, **spec, "depends_on": unique(raw["depends_on"], key + ".depends_on")}
+    remaining = {}
+    for key, spec in specs.items():
+        deps = spec["depends_on"]
+        missing = [dep for dep in deps if dep not in specs]
+        if missing:
+            raise Invalid(
+                "UNKNOWN_DEPENDENCY",
+                key + ".depends_on",
+                f"{key} 依赖不存在的 {missing[0]}。",
+                step_id=key,
+                missing=missing[:32],
+            )
+        remaining[key] = set(deps)
     while remaining:
-        ready = [key for key, value in remaining.items() if ordered.issuperset(value["depends_on"])]
+        ready = {key for key, deps in remaining.items() if not deps}
         if not ready:
-            raise RunError("步骤存在无效依赖或循环。")
-        for key in ready:
-            ordered.add(key)
-            remaining.pop(key)
+            path, key = [], next(iter(remaining))
+            while key not in path:
+                path.append(key)
+                key = min(remaining[key])
+            cycle = path[path.index(key) :] + [key]
+            raise Invalid(
+                "DEPENDENCY_CYCLE",
+                key + ".depends_on",
+                "循环依赖 " + " → ".join(cycle[:8]),
+                step_id=key,
+                cycle=cycle[:32],
+            )
+        remaining = {key: deps - ready for key, deps in remaining.items() if key not in ready}
     return specs
 
 
-def decision(state, raw):
-    """Validate a proposed change without touching the ledger. It can be replayed from a receipt."""
-    if not isinstance(raw, dict) or set(raw) - {"knowledge"} != set(FIELDS) or raw.get("action") not in ACTIONS:
-        raise RunError("Planner 裁定字段或动作无效。")
-    for name in ("summary", "goal", "step", "assignment", "accept_step", "basis"):
-        text(raw[name], optional=name != "summary", limit=6000 if name in {"summary", "basis", "assignment"} else 1600)
+def require_dependencies(item, known):
+    waiting = [key for key in item["depends_on"] if known[key]["status"] != "passed"]
+    if waiting:
+        key = item["id"]
+        raise Invalid(
+            "DEPENDENCIES_PENDING",
+            key + ".depends_on",
+            f"{key} 尚有未完成依赖 " + ", ".join(waiting[:8]),
+            step_id=key,
+            pending=waiting[:32],
+            required="passed",
+        )
 
+
+def unresolved(rows, key=None):
+    issues = [{k: row.get(k) for k in ("turn", "stage", "step", "status")} for row in rows]
+    if issues:
+        refs = "、".join(f"{r['stage']} #{r['turn']}" for r in issues[:10])
+        raise Invalid(
+            "STEP_HAS_OPEN_ISSUES" if key else "OPEN_ISSUES",
+            "resolve",
+            f"{key or '总体'} 尚有未决问题（未决证据 {refs}）。请依据实际修复及复验裁定或补证。",
+            step_id=key,
+            open_issues=issues[:32],
+            count=len(issues),
+        )
+
+
+def decision(state, raw):
+    """Pure validation. All edits and verdicts are evaluated together on a private projection."""
+    if not isinstance(raw, dict) or set(raw) - {"knowledge", "patch"} != set(FIELDS):
+        missing = sorted(set(FIELDS) - raw.keys()) if isinstance(raw, dict) else list(FIELDS)
+        malformed(
+            "proposal",
+            ("Planner 裁定结构无效。缺少字段 " + ", ".join(missing)) if missing else "提案字段超出定义。",
+        )
+    if not isinstance(raw["action"], str) or raw["action"] not in ACTIONS:
+        malformed("action", "动作无效。请选择 " + " / ".join(ACTIONS), "INVALID_ACTION")
+    for name in ("summary", "goal", "step", "assignment", "accept_step", "basis"):
+        text(
+            raw[name],
+            name,
+            optional=name != "summary",
+            limit=6000 if name in {"summary", "basis", "assignment"} else 1600,
+        )
+    for key in ("step", "accept_step"):
+        if raw[key]:
+            identifier(raw[key], key)
     plan = deepcopy(state["progress"])
     turn = state["turns"]
     plan["goal"] = raw["goal"] or plan["goal"]
     action, target = raw["action"], raw["step"] or None
-    reopen = unique(raw["reopen"], identifier)
-    resolve = unique(raw["resolve"], turn_number)
-    known = {step["id"]: step for step in plan["steps"]}
+    reopen = unique(raw["reopen"], "reopen")
+    resolve = unique(raw["resolve"], "resolve")
+    known = {row["id"]: row for row in plan["steps"]}
     for key in reopen:
         if key not in known or known[key]["status"] != "passed":
-            raise RunError("只能重新打开已通过的实际步骤。")
+            raise Invalid(
+                "INVALID_REOPEN",
+                "reopen",
+                f"只能重新打开已通过的实际步骤。请核对 {key}。",
+                step_id=key,
+                current=known.get(key, {}).get("status", "unknown"),
+            )
         known[key].update(status="pending", reopened_at_turn=turn)
-    specs = graph(raw["steps"])
+    rows = proposal.expand(state, raw, STEP_FIELDS)
+    # Identify a protected deletion before unrelated downstream dependency errors.
+    if (
+        rows
+        and isinstance(rows, list)
+        and all(isinstance(r, dict) and isinstance(r.get("id"), str) for r in rows)
+    ):
+        ids = {r["id"] for r in rows}
+        for key, old in known.items():
+            if key not in ids and old["status"] == "passed":
+                raise Invalid(
+                    "PASSED_STEP_CHANGED",
+                    "steps." + key,
+                    f"删除已通过的 {key} 前需明确 reopen。",
+                    step_id=key,
+                    changed=["deleted"],
+                    current="passed",
+                )
+    specs = graph(rows)
     if specs:
-        if any(step["status"] == "passed" and (
-                key not in specs or any(step[k] != specs[key][k] for k in ("goal", "acceptance", "depends_on"))
-                ) for key, step in known.items()):
-            raise RunError("变更已通过步骤前，先明确标记 reopen。")
-        if any(issue.get("closed_by") is None and issue["step"] is not None and issue["step"] not in specs
-               and issue["turn"] not in resolve for issue in plan["issues"]):
-            raise RunError("拆分或撤销步骤前，需要说明并处置该步骤的实际未决结果。")
+        for key, old in known.items():
+            if old["status"] != "passed":
+                continue
+            changed = [k for k in ("goal", "acceptance", "depends_on") if old[k] != specs[key][k]]
+            if changed:
+                raise Invalid(
+                    "PASSED_STEP_CHANGED",
+                    "steps." + key,
+                    f"已通过 {key} 变更 " + ", ".join(changed) + "。无修改用空表；需重验时明确 reopen。",
+                    step_id=key,
+                    changed=changed,
+                    current="passed",
+                )
+        for issue in plan["issues"]:
+            if (
+                issue.get("closed_by") is None
+                and issue["step"] is not None
+                and issue["step"] not in specs
+                and issue["turn"] not in resolve
+            ):
+                raise Invalid(
+                    "ISSUE_OWNER_REMOVED",
+                    "steps",
+                    f"撤销 {issue['step']} 会丢失未决 #{issue['turn']}。",
+                    step_id=issue["step"],
+                    reference=issue["turn"],
+                )
         plan["steps"] = [known.get(key, {"status": "pending"}) | value for key, value in specs.items()]
         if plan["steps"] != state["progress"]["steps"]:
-            plan["revision"] += 1
-            plan["revision_turn"] = turn
-    known = {step["id"]: step for step in plan["steps"]}
+            plan.update(revision=plan["revision"] + 1, revision_turn=turn)
+    known = {row["id"]: row for row in plan["steps"]}
     if not plan["goal"] and action != "pause":
-        raise RunError("需要明确总体工程目标。")
-    if resolve or reopen or raw["accept_step"] or action == "complete":
-        text(raw["basis"], limit=6000)
-    open_issues = {issue["turn"]: issue for issue in plan["issues"] if issue.get("closed_by") is None}
+        raise Invalid("MISSING_GOAL", "goal", "需要明确总体工程目标。")
+    if (resolve or reopen or raw["accept_step"] or action == "complete") and not raw["basis"].strip():
+        raise Invalid("BASIS_REQUIRED", "basis", "缺失裁定依据，请引用真实证据说明处置与复验覆盖。")
+    issues = {i["turn"]: i for i in plan["issues"]}
+    open_issues = {n: i for n, i in issues.items() if i.get("closed_by") is None}
     for number in resolve:
+        if number not in issues:
+            raise Invalid("UNKNOWN_ISSUE", "resolve", f"#{number} 不属于本运行的问题。", reference=number)
         if number not in open_issues:
-            raise RunError("未决回合已经处置或不属于本运行。")
+            raise Invalid(
+                "ISSUE_CLOSED",
+                "resolve",
+                f"#{number} 已处置。",
+                reference=number,
+                closed_by=issues[number]["closed_by"],
+            )
         open_issues.pop(number)["closed_by"] = turn
     accepted = raw["accept_step"]
     if accepted:
         item = known.get(accepted)
-        if (not item or item["status"] == "passed" or any(known[key]["status"] != "passed" for key in item["depends_on"])
-                or any(row["step"] == accepted for row in open_issues.values())):
-            raise RunError("步骤尚有未完成依赖、未决问题，或身份/状态不符。")
-        item.update(status="passed", accepted={"turn": turn, "evidence": raw["basis"], "generation": plan["generation"]})
+        if not item:
+            raise Invalid(
+                "UNKNOWN_STEP", "accept_step", f"步骤尚有身份错误，找不到 {accepted}。", step_id=accepted
+            )
+        if item["status"] == "passed":
+            raise Invalid(
+                "ALREADY_PASSED", "accept_step", f"{accepted} 已通过，不要重复验收。", step_id=accepted
+            )
+        require_dependencies(item, known)
+        unresolved([i for i in open_issues.values() if i["step"] == accepted], accepted)
+        item.update(
+            status="passed",
+            accepted={"turn": turn, "evidence": raw["basis"], "generation": plan["generation"]},
+        )
     if target is not None:
         if action in DISPATCH:
             if target not in known:
-                raise RunError(f"action={action} 的 step 未指向实际步骤，请使用现有步骤 ID。")
+                raise Invalid(
+                    "UNKNOWN_STEP",
+                    "step",
+                    f"action={action} 的 step 未指向实际步骤 {target}。",
+                    step_id=target,
+                )
         elif not (action == "complete" and target == accepted):
             if action == "complete" and accepted:
-                raise RunError("action=complete 的 step 与 accept_step 冲突。请清空 step，用 accept_step 指定验收步骤。")
-            raise RunError(f"action={action} 不派发工种，请清空 step。通过步骤时填写 accept_step。")
-
+                raise Invalid(
+                    "STEP_CONFLICT",
+                    "step",
+                    "action=complete 的 step 与 accept_step 冲突。请清空 step。",
+                    step_id=target,
+                    accepted=accepted,
+                )
+            raise Invalid(
+                "UNEXPECTED_STEP", "step", f"action={action} 不派发工种，请清空 step。", step_id=target
+            )
     result = {"progress": plan}
     if action in DISPATCH:
-        text(raw["assignment"], limit=6000)
+        if not raw["assignment"].strip():
+            raise Invalid(
+                "ASSIGNMENT_REQUIRED", "assignment", "缺失 assignment，请说明本次实际工作。", step_id=target
+            )
         if action in {"develop", "repair"} and target is None:
-            raise RunError("开发与返修需要指定实际步骤。")
-        if target and any(known[key]["status"] != "passed" for key in known[target]["depends_on"]):
-            raise RunError("派发前需先完成该步骤的依赖。")
+            raise Invalid("STEP_REQUIRED", "step", "开发与返修需要指定实际步骤。")
+        if target:
+            require_dependencies(known[target], known)
         if action in {"develop", "repair"} and known[target]["status"] == "passed":
-            raise RunError("修改通过的步骤前需要明确重新打开。")
-        if action == "develop" and any(row["step"] == target and row["status"] == "changes" for row in open_issues.values()):
-            raise RunError("工种已报告具体缺陷，修复时应明确选择 repair。")
+            raise Invalid("ALREADY_PASSED", "step", f"修改已通过 {target} 前需明确 reopen。", step_id=target)
+        defects = [
+            row["turn"]
+            for row in open_issues.values()
+            if row["step"] == target and row["status"] == "changes"
+        ]
+        if action == "develop" and defects:
+            raise Invalid(
+                "REPAIR_REQUIRED",
+                "action",
+                f"{target} 有实际缺陷 #{defects[0]}，修复时应明确选择 repair。",
+                step_id=target,
+                references=defects[:32],
+            )
         if action == "repair" and state["repairs"] >= state["options"]["repairs"]:
-            return result | {"status": "PAUSED", "stage": "plan", "pause_source": "repair_budget",
-                             "note": "已达到业务返修上限。 " + raw["summary"]}
-        plan.update(current=target, assignment=raw["assignment"], repair=(state["repairs"] + 1 if action == "repair" else None))
+            return result | {
+                "status": "PAUSED",
+                "stage": "plan",
+                "pause_source": "repair_budget",
+                "note": "已达到业务返修上限。 " + raw["summary"],
+            }
+        plan.update(
+            current=target,
+            assignment=raw["assignment"],
+            repair=(state["repairs"] + 1 if action == "repair" else None),
+        )
         result["stage"] = "develop" if action == "repair" else action
         if action == "repair":
             result["repairs"] = state["repairs"] + 1
@@ -186,8 +385,16 @@ def decision(state, raw):
         if action == "pause":
             result.update(status="PAUSED", pause_source="planner", note=raw["summary"])
         elif action == "complete":
-            if not known or any(step["status"] != "passed" for step in known.values()) or open_issues:
-                raise RunError("总体目标仍有未通过步骤或未决证据。")
+            waiting = [k for k, item in known.items() if item["status"] != "passed"]
+            if not known or waiting:
+                raise Invalid(
+                    "INCOMPLETE_PLAN",
+                    "action",
+                    "总体目标仍有未通过步骤 " + ", ".join(waiting[:8]),
+                    pending=waiting[:32],
+                    count=len(waiting),
+                )
+            unresolved(open_issues.values())
             result.update(status="COMPLETED", stage="accept", note=raw["summary"])
     return result
 
@@ -197,40 +404,76 @@ def record_worker(state, row, *, historical=False):
     stage, output = row["stage"], row["result"]
     if stage == "develop" and not historical:
         plan["generation"] += 1
-    needs_review = (historical or output.get("verdict") in {"changes", "blocked"}
-                    or output.get("evidence", {}).get("cleanup_effect") == "unverified")
+    needs_review = (
+        historical
+        or output.get("verdict") in {"changes", "blocked"}
+        or output.get("evidence", {}).get("cleanup_effect") == "unverified"
+    )
     if needs_review and not any(issue["turn"] == row["turn"] for issue in plan["issues"]):
-        plan["issues"].append({"turn": row["turn"], "step": row["step_id"], "stage": stage,
-                               "status": "changes" if output.get("verdict") == "changes" else "blocked",
-                               "summary": output["summary"][:1500]})
+        plan["issues"].append(
+            {
+                "turn": row["turn"],
+                "step": row["step_id"],
+                "stage": stage,
+                "status": "changes" if output.get("verdict") == "changes" else "blocked",
+                "summary": output["summary"][:1500],
+            }
+        )
     state["stage"] = "plan"
 
 
 def current_context(state, folder=None, *, for_discussion=False):
     plan = state["progress"]
     current = plan["current"]
-    entries = [{"id": step["id"], "title": step["title"], "status": step["status"], "depends_on": step["depends_on"],
-                "goal": step["goal"][:240], "acceptance": step["acceptance"][:240],
-                "accepted": step["accepted"] | {"evidence": step["accepted"]["evidence"][:400]}
-                if step["status"] == "passed" else None} for step in plan["steps"]]
+    entries = [
+        {
+            "id": step["id"],
+            "title": step["title"],
+            "status": step["status"],
+            "depends_on": step["depends_on"],
+            "goal": step["goal"][:240],
+            "acceptance": step["acceptance"][:240],
+            "accepted": (
+                step["accepted"] | {"evidence": step["accepted"]["evidence"][:400]}
+                if step["status"] == "passed"
+                else None
+            ),
+        }
+        for step in plan["steps"]
+    ]
     active = next((step for step in plan["steps"] if step["id"] == current), None)
-    overview = {"goal": plan["goal"], "current": active, "assignment": plan["assignment"],
-                "actual_steps": entries, "plan_revision": plan["revision"], "user_update": state.get("plan_revision", 0),
-                "generation": plan["generation"], "issues": [row for row in plan["issues"] if not row.get("closed_by")]}
+    overview = {
+        "goal": plan["goal"],
+        "current": active,
+        "assignment": plan["assignment"],
+        "actual_steps": entries,
+        "plan_revision": plan["revision"],
+        "user_update": state.get("plan_revision", 0),
+        "generation": plan["generation"],
+        "issues": [row for row in plan["issues"] if not row.get("closed_by")],
+    }
     if for_discussion:
         return overview
+    overview["proposal_base"] = proposal.base(state)
     overview["ledger"] = str(folder / "run.json") if folder else "run.json"
     rows = [row for row in state["history"] if "step_id" in row and row["stage"] not in PLANNER]
     chosen = [row for row in rows if row["step_id"] == current][-5:]
     if not chosen:
         chosen = rows[-4:]
-    overview["recent_evidence"] = [{"step": row["step_id"], "stage": row["stage"], "turn": row["turn"],
-        "generation": row.get("generation"), "outcome": row["outcome"],
-        "settlement_gap": row.get("result", {}).get("evidence", {}).get("gap"),
-        "original_reply": row.get("result", {}).get("evidence", {}).get("raw_reply"),
-        "summary": (row.get("result", {}).get("summary") or row.get("reason") or "")[:1200],
-        "verdict": row.get("result", {}).get("verdict"),
-        "checks": row.get("result", {}).get("checks"),
-        "commands": str(folder / f"turn-{row['turn']}.jsonl") if folder else f"turn-{row['turn']}.jsonl"}
-        for row in chosen]
+    overview["recent_evidence"] = [
+        {
+            "step": row["step_id"],
+            "stage": row["stage"],
+            "turn": row["turn"],
+            "generation": row.get("generation"),
+            "outcome": row["outcome"],
+            "settlement_gap": row.get("result", {}).get("evidence", {}).get("gap"),
+            "original_reply": row.get("result", {}).get("evidence", {}).get("raw_reply"),
+            "summary": (row.get("result", {}).get("summary") or row.get("reason") or "")[:1200],
+            "verdict": row.get("result", {}).get("verdict"),
+            "checks": row.get("result", {}).get("checks"),
+            "commands": str(folder / f"turn-{row['turn']}.jsonl") if folder else f"turn-{row['turn']}.jsonl",
+        }
+        for row in chosen
+    ]
     return overview

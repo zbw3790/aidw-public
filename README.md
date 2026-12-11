@@ -4,59 +4,76 @@
 
 **Autonomous engineering, from planning to delivery.**
 
-[简体中文](README.zh-CN.md) · [Source snapshot](docs/SOURCE.md) · [Synthetic example](examples/measurements/README.md)
+[简体中文](README.zh-CN.md) · [Development method & project onboarding (中文)](docs/AIDW-Development-Method-and-Project-Onboarding-v0.6.0.md) · [Download guide](https://raw.githubusercontent.com/zbw3790/aidw-public/v0.6.0/docs/AIDW-Development-Method-and-Project-Onboarding-v0.6.0.md) · [Example](examples/measurements/README.md) · [Source identity](docs/SOURCE.md)
 
-AIDW is a local Windows workbench for long-running software projects with Codex. Discuss the goal, hand off an editable Markdown plan, and watch the run progress through development, independent checks, repair and delivery.
+AIDW is a local Windows workbench for software projects that span many Codex turns. Bring a goal or a Markdown plan, watch the work unfold, and inspect the tests and decisions that led to each stage delivery. The workbench UI is in Simplified Chinese.
 
-![AIDW workbench showing the four Agent lanes, pinned controls and three timers for a synthetic project](docs/media/workbench-v0.5.0.png)
+## Start a new project with an AI planning conversation
 
-## From a plan to a stage delivery
+1. Open the [full guide in Simplified Chinese](docs/AIDW-Development-Method-and-Project-Onboarding-v0.6.0.md). Choose **Download raw file** on GitHub, or open [Raw](https://raw.githubusercontent.com/zbw3790/aidw-public/v0.6.0/docs/AIDW-Development-Method-and-Project-Onboarding-v0.6.0.md) and save it as a `.md` file. The [v0.6.0 source ZIP](https://github.com/zbw3790/aidw-public/archive/refs/tags/v0.6.0.zip) also includes it under `docs/`.
+2. Attach that one file to a fresh planning conversation and paste the prompt below. The planner can read the downloaded guide without repository access. Keep private source out of the public repo. Sharing the guide grants no permission to run commands.
+3. Discuss the goal, trade-offs, roadmap and a testable first stage. After you confirm the scope, ask for `PLAN.md` or a stage ZIP. Section 5.3 has a reusable plan template. Section 12 includes longer prompts for planning and local setup.
+4. Register your project in the local workbench. Open **计划与开发** (Planning and development) and import Markdown or the stage package. Check the workspace, budget and acceptance criteria before starting. The local agents then carry out the agreed work.
+5. Return the stage delivery ZIP to your planning conversation for review. Inspect it before sharing, provide any missing test evidence separately, and decide together whether to accept the stage or request changes.
 
-| Agent | Role |
-| --- | --- |
-| Discussion | Discuss requirements, read project materials and draft or revise Markdown plans |
-| Planner | Choose the next step from the plan, results and evidence. Request independent checks and repair when needed |
-| Developer | Implement and verify the changes in the assigned work directory |
-| Reviewer | Independently examine the changes and their risks when dispatched |
-| Tester | Independently run checks and record the observed results when dispatched |
-
-- Start in Discussion, paste a task, or import a Markdown document or a stage ZIP containing PLAN.md. Apply PLAN_UPDATE.md at a checkpoint to hand off a change of plan.
-- Use the project overview to see stages and next actions. The workbench has ordered step history, Agent lanes and a timeline. Follow the active Agent, scroll back without losing your place, and see total active time, current-step time and current-Agent time. Model use is a report of observed usage. Account balance is shown by the provider.
-- Store scoped reusable instructions as Skills. Bind eligible workspaces and reuse supported dependency caches, test inputs and work environments. Storage Management shows retention and reclaimable resources. Actual reuse depends on the project's setup and evidence. Back up important work and review resource ownership before enabling automatic reclaim.
-- Ask for a checkpoint pause, let in-flight workers settle and resume the same run later. Read agent reports, commands, tests and errors, then inspect the resulting stage delivery ZIP before moving to the next phase.
+```text
+Act as my external project planner. Read the attached AIDW guide and ask about my goals,
+constraints and test environment. Discuss a roadmap and the first stage with me.
+Only after I confirm the scope, prepare PLAN.md or a stage ZIP for the local workbench.
+Do not start development or assume you can access my files. When I return the delivery,
+assess the actual changes and test evidence, flag gaps and recommend the next step.
+```
 
 ## Install on Windows
 
-Use Python 3.12 or newer, a browser and the official Codex CLI. Install it with the [Codex CLI instructions](https://learn.chatgpt.com/docs/codex/cli) and sign in with your own account using `codex login`. The launcher looks for a compatible installed CLI. Codex CLI 0.172.0 was selected during Windows validation. Native file protections and network availability follow the local Codex environment and its managed policy.
+Use Python 3.12 or later, a browser and the official Codex CLI. Sign in with your own account. From PowerShell with Git installed, run the following commands. Skip `codex login` if already signed in.
 
 ```powershell
 git clone https://github.com/zbw3790/aidw-public.git
 Set-Location .\aidw-public
-git checkout --detach v0.5.0
+git checkout --detach v0.6.0
 python --version
 codex --version
+codex login
 .\Orchestrator.cmd
 ```
 
-You can also extract the [tagged source archive](https://github.com/zbw3790/aidw-public/archive/refs/tags/v0.5.0.zip) and double-click Orchestrator.cmd. AIDW uses the Python standard library. PDF text extraction optionally uses pypdf in the launcher’s Python environment. Install your project’s compilers, SDK and dependencies separately.
+Alternatively, extract the [tagged source ZIP](https://github.com/zbw3790/aidw-public/archive/refs/tags/v0.6.0.zip) and double-click `Orchestrator.cmd`. The launcher tries `py.exe -3` first and falls back to `python.exe` if the launcher is unavailable. Check the Python environment it selects. The core uses the standard library. PDF text extraction optionally uses `pypdf`. Install the project's SDK, compiler and dependencies separately.
 
-In the workbench, register a project or a disposable copy of the [measurement example](examples/measurements/README.md). Open model and run settings, choose an available model and reasoning effort for each Agent, and set turn and repair budgets. Read the plan before starting. A normal run can edit its assigned workspace and real generation can consume your model allowance.
-
-## Data, diagnostics and rollback
-
-The default data root is `%LOCALAPPDATA%\AIDW\M2R`. For a separate trial, use a dedicated empty data root and a separate test project.
+For a first trial, use a disposable copy of the [measurement example](examples/measurements/README.md). Its local checks and plan generator need no model. For a separate workbench, run this in a fresh PowerShell window from the source root and open the printed loopback URL.
 
 ```powershell
-$env:AIDW_M2R_HOME = Join-Path $env:TEMP 'aidw-public-v050-trial'
+$env:AIDW_M2R_HOME = Join-Path $env:TEMP ("aidw-trial-" + [guid]::NewGuid())
 .\Orchestrator.cmd workbench --port 0 --no-open
 ```
 
-Open the loopback address printed by the launcher. Delete the shell variable when returning to normal daily startup. To choose an installed CLI explicitly, use `--codex` with its full path on the `workbench` or `models` command. Use System Diagnostics to inspect role events, collect logs and check a dependency from its actual execution environment. Review diagnostic exports for private project information before sharing them.
+The default data root is `%LOCALAPPDATA%\AIDW\M2R`. Exit the trial workbench and close its shell when done. A separate data root does not isolate edits to a project you select. Use a different project copy as well.
 
-For an update or rollback, reach a safe checkpoint and let running workers finish. Back up local data and the project, exit the workbench, start the intended source checkout and verify the same project and run records. Keep each checkout and its version information. Review changes and independent tests before accepting a result.
+Open **模型与运行** (Models and runs), choose **刷新目录** (Refresh catalog), then select a model and reasoning effort for each role. Set turn and repair budgets before starting. A real run can edit the selected workspace and consume account allowance. Use `--codex` on `workbench` or `models` to select an installed CLI by full path. Native file permissions and network access depend on the local environment and managed policy.
 
-## Verification and licensing
+## Inside a run
 
-Windows validation uses Edge, a clean checkout in a path with spaces and non-ASCII characters, and an isolated data root under the same Windows account. Synthetic workers run real local commands and generate stage deliveries with zero model generation. A separate machine, independent account and real-model development using this public snapshot are outside that coverage.
+![Synthetic project in the v0.5.0 workbench showing Agent lanes, pinned controls and three clocks](docs/media/workbench-v0.5.0.png)
 
-AIDW is an independent project that uses the Codex CLI. No open-source license has been granted for AIDW. Source visibility and the stable source tag identify the available snapshot. Third-party tools carry their own terms.
+*The screenshot uses synthetic data from v0.5.0. The v0.6.0 workbench retains this layout.*
+
+| Role | What it does |
+| --- | --- |
+| Discussion | Reads project materials, discusses requirements and drafts plans. Ordinary chat leaves running work alone. |
+| Planner | Chooses the next step, dispatches independent checks as needed and assesses the evidence. |
+| Developer | Implements changes, runs local checks and repairs confirmed defects. |
+| Reviewer | Examines the actual changes and risks against the original requirements. |
+| Tester | Runs independent checks in a test workspace and records observed results. |
+
+The external planning conversation reviews the stage as a whole. It is separate from these five roles. Explicit verification requirements still apply. To change the plan during a run, submit `PLAN_UPDATE.md` for application at a checkpoint.
+
+- **What changed in v0.6.0** — Planner can revise individual steps. Invalid proposals receive field-specific feedback and up to three additional correction turns. These count against the shared turn budget and leave the business repair count unchanged. Repeated identical errors can stop sooner. A selected paused run refreshes across sessions, and diagnostics help investigate Git index failures.
+- **Follow progress** — Use the project overview, step history, Agent lanes and timeline. Scroll back or follow current work. Three clocks track active run time, time spent by Agents on this step and the current turn. Token totals report observed use. Check your provider for account balance.
+- **Reuse work** — Store tested project procedures as Skills. Configure workspace reuse and supported caches per project. Automatic reclamation starts off. Check ownership and keep unique evidence outside temporary directories.
+- **Recover safely** — Request a checkpoint pause and wait for active workers to settle. Back up the data root, project and necessary working materials together. After an upgrade, confirm the project, run and history before continuing. Once a newer controller writes state, restore only a matching controller, checkpoint and project, preserving later work first. Never run two controllers against the same data root.
+
+## Verification and terms
+
+The verification scope covers a clean checkout on Windows under the same user, paths with spaces and non-ASCII characters, Edge, an isolated data root and CLI 0.172.0. Deterministic role fixtures run local commands, pause, restart and produce a stage ZIP with zero model generation. A separate machine, another account and live model performance on this snapshot remain unverified. See [source and coverage](docs/SOURCE.md).
+
+AIDW is an independent project that uses the Codex CLI. It is unaffiliated with OpenAI. No open-source license has been granted for AIDW. Source visibility and the stable source tag identify the available snapshot. Third-party tools carry their own terms.

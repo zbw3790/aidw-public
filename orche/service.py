@@ -309,7 +309,7 @@ class Service:
         if state.get("pause_source") in {"stop", "checkpoint", "turn_budget"}:
             return
         if not state.get("recovery") and state.get("pause_source") not in {
-                "execution", "unverified_exit", "acceptance_cleanup", "repeated_environment"}:
+                "execution", "unverified_exit", "proposal_exhausted", "acceptance_cleanup", "repeated_environment"}:
             return
         try:
             self.journal.events.archive(state, automatic=True, system=build(), recovery=self.recovery_context(state))

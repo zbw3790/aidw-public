@@ -2,54 +2,78 @@
 
 # AIDW Orchestrator
 
-**从规划到交付的自主工程协作。**
+**Autonomous engineering, from planning to delivery.**
 
-[English](README.md) · [源码快照](docs/SOURCE.md) · [合成示例](examples/measurements/README.md)
+[English](README.md) · [开发方法与新项目接入指南](docs/AIDW-Development-Method-and-Project-Onboarding-v0.6.0.md) · [下载中文完整指南](https://raw.githubusercontent.com/zbw3790/aidw-public/v0.6.0/docs/AIDW-Development-Method-and-Project-Onboarding-v0.6.0.md) · [合成示例](examples/measurements/README.md) · [源码身份](docs/SOURCE.md)
 
-AIDW 是面向长程软件开发的本机 Windows 工作台。与 Discussion 讨论需求，编辑 Markdown 计划，再由 Planner 调度开发、独立审查、独立测试和必要返修。
+AIDW 是在 Windows 本机运行的工程开发工作台。你可以从一个想法开始讨论，把确定的需求写进 Markdown 计划，交给 Codex 分步开发，再通过实际修改、命令和测试记录验收阶段成果。
 
-![合成项目的 Agent 泳道、固定控制区及三个实时计时](docs/media/workbench-v0.5.0.png)
+## 从一个全新开发对话开始
 
-## 主要功能
+1. **下载指南。** 打开[简体中文完整指南](docs/AIDW-Development-Method-and-Project-Onboarding-v0.6.0.md)，在 GitHub 选择 **Download raw file**，或打开 [Raw 原文](https://raw.githubusercontent.com/zbw3790/aidw-public/v0.6.0/docs/AIDW-Development-Method-and-Project-Onboarding-v0.6.0.md) 另存为 `.md` 文件。[v0.6.0 源码 ZIP](https://github.com/zbw3790/aidw-public/archive/refs/tags/v0.6.0.zip) 的 `docs/` 目录也包含该文件。
+2. **建立规划对话。** 上传这一份文档，粘贴下方提示词。对话无需访问仓库即可阅读本地下载的指南。阅读指南不会授予工程执行权，也无需把真实业务源码上传到公开仓库。
+3. **确定第一阶段。** 讨论产品目标、约束、技术路线和长期 Roadmap。确认阶段范围和验收要求后，请主规划输出 `PLAN.md` 或阶段 ZIP。第 5.3 节提供计划模板，第 12 节提供完整的主规划及本地接入提示词。
+4. **交给本机执行。** 在工作台接入工程，打开「计划与开发」，选择「导入 Markdown」或「导入阶段计划包」。核对工作目录、额度和验收要求后启动，由本机工种自主实施。
+5. **把成果带回主规划。** 先检查阶段交付 ZIP 的内容，再交给原规划对话。必要时另附缺少的测试原件或体验反馈，依据实际证据决定接受或返修。
 
-- Discussion 可读取附件，生成或修订 Markdown 计划。也可以直接填写任务、导入 Markdown，或导入带有 PLAN.md 的外部阶段计划 ZIP。
-- Planner 按工程实际进展安排分步开发，并按需要派发 Developer、Reviewer 和 Tester。PLAN_UPDATE.md 可在检查点交接计划调整。阶段交付 ZIP 汇总工程成果与证据，供下一阶段使用。
-- 项目总览、资源用量、步骤历史、Agent 泳道及时间线集中展示实际进度。工作台实时跟随在途工种，手动回看保持阅读位置。总耗时、步骤耗时和 Agent 耗时分别计量。用量显示来自已观察的调用记录，账户余量由模型服务提供方负责。
-- Skills 保存可复用的项目指令；工作区绑定、依赖缓存、测试环境和资源生命周期按具体项目配置管理。使用自动回收前请核对归属、留存与复验条件，重要成果单独备份。
-- 支持检查点暂停、同 Run 接续、原生文件保护、系统诊断和诊断包。查看工种实际修改、命令和测试后再验收。
+```text
+请担任我的外部项目主规划，完整阅读所附的 AIDW 指南。
+先和我讨论项目目标、约束、技术路线、长期路线图和第一个可验收阶段。
+等我确认范围后，生成可交给本机工作台的 PLAN.md 或阶段计划 ZIP。
+不要自行启动开发，也不要假定能读取本机工程。
+收到阶段交付后，请依据真实变更和测试证据验收，标出缺口并建议下一步。
+```
 
-## Windows 启动
+## Windows 安装与启动
 
-需要 Python 3.12+、浏览器及官方 Codex CLI。按 [Codex CLI 安装说明](https://learn.chatgpt.com/docs/codex/cli) 安装，并运行 `codex login` 登录自己的账户。实机核验由启动器选中 Codex CLI 0.172.0。实际联网和文件权限遵守当前 Codex 及受管策略。
+准备 Python 3.12 或更高版本、浏览器和官方 Codex CLI，使用自己的账户登录。已安装 Git 时可在 PowerShell 执行以下命令。已有有效登录时可跳过 `codex login`。
 
 ```powershell
 git clone https://github.com/zbw3790/aidw-public.git
 Set-Location .\aidw-public
-git checkout --detach v0.5.0
+git checkout --detach v0.6.0
 python --version
 codex --version
+codex login
 .\Orchestrator.cmd
 ```
 
-也可以解压 [Tag 对应源码 ZIP](https://github.com/zbw3790/aidw-public/archive/refs/tags/v0.5.0.zip)，双击目录中的 Orchestrator.cmd。核心使用标准库。PDF 文本提取可在启动所用的 Python 环境中选装 pypdf。工程本身需要的 SDK、编译器及依赖自行安装。
+也可解压 [v0.6.0 源码 ZIP](https://github.com/zbw3790/aidw-public/archive/refs/tags/v0.6.0.zip)，双击 `Orchestrator.cmd`。启动器优先使用 `py.exe -3`，找不到该启动器时使用 `python.exe`。请核对实际选中的 Python 版本。核心使用标准库，PDF 文本读取可在对应环境中选装 `pypdf`。业务工程所需的 SDK、编译器和依赖需另行准备。
 
-首次运行建议接入一个独立副本，例如 [合成测量工程](examples/measurements/README.md)。在「模型与运行」选择账户可用模型、推理强度、回合和返修预算，确认计划后启动。真实生成可能消耗账户额度。
-
-## 独立试用、备份与回退
-
-默认数据根是 `%LOCALAPPDATA%\AIDW\M2R`。独立试用可使用空目录和测试工程，避免混入日常数据。
+首次使用可复制[合成测量工程](examples/measurements/README.md)，先运行不消耗模型的示例测试和计划生成命令。若要单独试用，在新的 PowerShell 窗口进入源码根目录，执行以下命令并打开输出的本机地址。
 
 ```powershell
-$env:AIDW_M2R_HOME = Join-Path $env:TEMP 'aidw-public-v050-trial'
+$env:AIDW_M2R_HOME = Join-Path $env:TEMP ("aidw-trial-" + [guid]::NewGuid())
 .\Orchestrator.cmd workbench --port 0 --no-open
 ```
 
-在浏览器打开命令输出的回环地址。回到日常使用时移除当前 shell 中的该变量。可在 `workbench` 或 `models` 命令使用 `--codex` 指定本机已安装的 CLI。共享诊断 ZIP 前检查是否含私有工程信息。
+默认数据根为 `%LOCALAPPDATA%\AIDW\M2R`。试用结束后正常退出工作台并关闭这个窗口。数据根只隔离工作台数据，选中的工程仍可能被修改，试用时请另用工程副本。
 
-升级或回退前，等正在执行的工种自然结算，备份工程与本机数据，再正常退出工作台。切换到指定独立源码目录后核对实际版本、项目和原 Run 状态，再决定是否接续。
+打开「模型与运行」，点击「刷新目录」，为五个角色选择账户可用的模型及推理强度，再设置总回合和业务返修上限。真实调用会消耗账户额度。可为 `workbench` 或 `models` 命令提供 `--codex` 和完整路径来选择已安装的 CLI。实际文件权限和联网能力取决于原生环境及受管策略。
+
+## 运行中如何协作
+
+![v0.5.0 合成工程工作台，展示四条工种泳道、固定控制区和三个计时器](docs/media/workbench-v0.5.0.png)
+
+*图为 v0.5.0 合成数据界面，v0.6.0 沿用这一布局。*
+
+| 角色 | 职责 |
+| --- | --- |
+| Discussion | 读取材料、讨论需求、草拟计划。普通讨论不打断开发。 |
+| Planner | 结合进展选择下一步，按需安排独立审查和测试，评估证据并裁定。 |
+| Developer | 实施开发、构建、自检与必要返修。 |
+| Reviewer | 依据原始需求独立审查实际变更及风险。 |
+| Tester | 在测试工作区执行独立验证，记录实际结果。 |
+
+外部主规划负责阶段验收，与这五个角色分工。按需调度仍须满足指定的验证要求。开发中若要调整需求，请提交 `PLAN_UPDATE.md`，在检查点应用。
+
+- **v0.6.0 新增**。Planner 可以局部修改步骤。错误提案会得到具体字段反馈，最多追加 3 个纠正回合。纠正计入总额度，不消耗业务返修次数。重复的相同错误可提前停下。选中的暂停记录可跨会话刷新，诊断页可辅助排查 Git 索引问题。
+- **查看进度**。从项目总览进入步骤历史、工种泳道或时间线。向上滚动可回看，返回实时位置可继续跟随。三个计时器分别显示有效开发时间、当前步骤累计工种时间、当前工种本轮时间。用量来自实际记录，账户剩余额度以服务方为准。
+- **复用工程资源**。用 Skills 保存已验证的工程经验，按工程配置复用工作区及支持的依赖缓存。自动释放默认关闭，启用前先核对归属，并将唯一成果另行保留。
+- **备份与回退**。请求检查点暂停，等待在途工种结算，一起备份数据根、工程及必要工作材料。升级后核对原工程、Run 和历史。新版已写入状态时，先保全后续成果，再使用相互匹配的控制器、数据检查点和工程恢复。不要并行启动两个控制器读写同一数据根。
 
 ## 验证与许可
 
-在同一 Windows 用户下，使用含空格与非 ASCII 字符的干净路径、独立数据根和真实 Edge 完成可移植验证。合成工种运行真实本地命令并生成阶段交付，真实模型生成 0。独立机器、独立账号和公开快照的真实模型开发体验仍待验证。
+验证范围为同一 Windows 用户下的干净检出、空格和非 ASCII 路径、Edge、独立数据根及 CLI 0.172.0。确定性工种夹具执行真实本地命令，验证暂停、重启、同一运行接续与阶段 ZIP，真实模型生成 0。独立机器、其他账户及本公开快照的真实模型体验尚未验证。详见[源码及范围](docs/SOURCE.md)。
 
-AIDW 是使用 Codex CLI 的独立项目。AIDW 尚未授予开源许可证。稳定 Tag 标识公开源码快照。第三方工具适用各自条款。
+AIDW 是使用 Codex CLI 的独立项目，非 OpenAI 官方项目。AIDW 尚未授予开源许可证。稳定 Tag 标识公开源码快照。第三方工具适用各自条款。

@@ -83,8 +83,13 @@ const Diagnostics = (() => {
             fault.probe?.general_network_verified && !fault.probe?.dependency_endpoint_verified &&
                 fault.endpoint_required ? "已确认通用 HTTPS 可达，原依赖端点仍未验证" : ""].filter(Boolean).join(" · ")
             : faults.length ? "查看此 Run 的故障记录。" : "此范围暂无已登记故障。";
-        byId("diagnostic-record").hidden = !faults.length;
-        byId("diagnostic-record").querySelector("pre").textContent = JSON.stringify(faults, null, 2);
+        if (result.git) byId("diagnostic-fault").textContent +=
+            " · 历史 Git #" + result.git.turn + " " + result.git.instruction;
+        if (result.correction) byId("diagnostic-fault").textContent +=
+            " · Planner 提案需纠正 · " + result.correction.errors.at(-1).hint;
+        if (result.correction_turns) byId("diagnostic-summary").textContent += " · 已结算技术纠正 " + result.correction_turns;
+        byId("diagnostic-record").hidden = !(faults.length || result.git || result.correction);
+        byId("diagnostic-record").querySelector("pre").textContent = JSON.stringify({faults, git:result.git, correction:result.correction}, null, 2);
         byId("diagnostic-report").hidden = !fault || state?.status !== "PAUSED";
         const buttons = result.bundles.map((name, index) => {
             const button = make("button", index === 0 ? "下载最近诊断包" : "下载 " + name.slice(-20, -4));

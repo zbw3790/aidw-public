@@ -236,10 +236,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Security-Policy", "default-src 'self'; img-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'")
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.end_headers()
         try:
+            self.end_headers()
             self.wfile.write(body)
-        except (BrokenPipeError, ConnectionResetError):
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             pass
 
     def allowed(self):
@@ -275,6 +275,9 @@ class Handler(BaseHTTPRequestHandler):
                                            time_bounds=date_bounds(query)) | {
             "runtime": self.server.runtime, "active_workers": service.active_workers,
             "state": {key: state.get(key) for key in ("id", "status", "stage", "turns", "pause_source")} if state else None,
+            "git": state.get("git_diagnostic") if state else None,
+            "correction": state.get("correction") if state else None,
+            "correction_turns": sum("correction_index" in row for row in state["history"]) if state else 0,
             "recovery": service.recovery_context(state),
             "fault": recovery.active_fault(state) if state else None,
             "bundles": [bundle.name for bundle in bundles[:10]],

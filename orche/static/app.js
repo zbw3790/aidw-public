@@ -91,6 +91,7 @@ function showView(next) {
     if (view === "overview" || view === "insights") Insights.open(view);
     bodyScroller.scrollTop = viewScroll[view] || 0;
     if (view === "work") Monitor.setVisible(true);
+    if (activeId) wakePoll();
     sessionStorage.setItem("aidw-view", view);
 }
 
@@ -121,9 +122,9 @@ function paintClocks() {
     setText(node,agent);
 }
 
-async function api(path, data) {
+async function api(path, data, signal) {
     const headers = {"X-AIDW-Session": session};
-    const request = {headers};
+    const request = {headers,signal};
     if (data !== undefined) {
         request.method = "POST";
         headers["Content-Type"] = "application/json";
@@ -1054,8 +1055,7 @@ async function selectProject(path, register = false) {
     if (!path) return;
     const selection = ++projectVersion;
     const priorRun = activeId;
-    ++runEpoch;
-    clearTimeout(pollTimer);
+    resetPoll();
     clearConnection();
     projectLoading = true;
     startButton();
@@ -1115,8 +1115,7 @@ async function selectProject(path, register = false) {
 }
 
 function reset() {
-    runEpoch++;
-    clearTimeout(pollTimer);
+    resetPoll();
     clearConnection();
     activeId = run = null;
     stageDelivery = null;
@@ -1132,8 +1131,7 @@ function reset() {
 }
 
 function openRun(id) {
-    runEpoch++;
-    clearTimeout(pollTimer);
+    resetPoll();
     clearConnection();
     activeId = id;
     run = null;
@@ -1377,7 +1375,10 @@ function details(title, content, open = false) {
 function recordText(row) {
     const result = row.result, evidence = result?.evidence, model = row.model;
     const controller = row.controller;
-    return [row.reason, result?.summary, result?.basis, row.assignment, row.superseded_by_update ? "由在途计划更新替代" : "",
+    return [row.reason,
+        row.proposal_error ? "模型已结束 · 提案未应用 · " + row.proposal_error.code + " · " + row.proposal_error.field : "",
+        row.correction_index ? "技术纠正 " + row.correction_index + "/3 · 原提案 #" + row.correction_of : "",
+        result?.summary, result?.basis, row.assignment, row.superseded_by_update ? "由在途计划更新替代" : "",
         Number.isInteger(row.revision) ? "计划修订 " + row.revision : "",
         result?.files?.length ? "修改文件\n" + result.files.join("\n") : "",
         result?.commands?.length ? "已记录命令\n" + result.commands.map(item =>
@@ -1439,6 +1440,8 @@ function render(activity, first = false) {
     $("run-identity").title = state.id;
     $("run-full-id").textContent = "Run " + state.id + (state.plan_document ? " · " + state.plan_document : "");
     $("run-metrics").textContent = "回合 " + state.turns + "/" + state.options.turns + " · 返修 " + state.repairs + "/" + state.options.repairs;
+    const corrected = state.history.filter(row=>row.correction_index).length;
+    if (corrected) $("run-metrics").textContent += " · 技术纠正 " + corrected;
     const waiting = changes.length - (state.plan_revision || 0);
     $("run-note").textContent = [state.recoverable_checkpoint ? "可从上次检查点继续。" : state.note,
         state.pause_requested ? "当前工种结束后暂停。" : "", waiting > 0 ? waiting + " 项计划更新等待检查点。" : ""].filter(Boolean).join(" ");
@@ -1466,21 +1469,63 @@ function render(activity, first = false) {
     }
 }
 
+// One selected run, one timer and one read. No implicit lifecycle actions.
+let reading = null, closedSession = false;
+function resetPoll() {
+    ++runEpoch;
+    clearTimeout(pollTimer);
+    reading?.abort();
+    reading = null;
+}
+
+function wakePoll() {
+    if (activeId && !closedSession && !projectLoading && !document.hidden && !reading) {
+        const id = activeId, epoch = runEpoch;
+        clearTimeout(pollTimer);
+        pollTimer = setTimeout(() => { if (epoch === runEpoch) void poll(id); }, 60);
+    }
+}
+for (const event of ["online","focus","pageshow"]) window.addEventListener(event,wakePoll);
+document.addEventListener("visibilitychange",wakePoll);
+window.addEventListener("pagehide",resetPoll);
+
 async function poll(id, first = false) {
-    if (id !== activeId) return;
-    const epoch = runEpoch;
-    const current = () => id===activeId && epoch===runEpoch;
-    let data;
-    try {
-        data = await api("run?id=" + encodeURIComponent(id));
-    } catch {
-        if (current()) {
-            connectionFailed();
-            pollTimer = setTimeout(() => void poll(id,first),2500);
-        }
+    if (!id || id !== activeId || closedSession) return;
+    clearTimeout(pollTimer);
+    if (reading) {
+        reading.refresh = true;
         return;
     }
-    if (!current()) return;
+    const epoch = runEpoch, controller = reading = new AbortController();
+    const current = () => id===activeId && epoch===runEpoch && controller===reading;
+    const timeout = setTimeout(()=>controller.abort(),15000);
+    let delay = 0;
+    try {
+        let data;
+        try {
+            data = await api("run?id=" + encodeURIComponent(id),undefined,controller.signal);
+        } catch {
+            if (current()) {
+                connectionFailed();
+                delay = 2500;
+            }
+            return;
+        }
+        if (!current()) return;
+        delay = await applySnapshot(id,first,current,data,controller.signal);
+    } finally {
+        clearTimeout(timeout);
+        if (current()) {
+            reading = null;
+            if (controller.refresh) delay = 0;
+            if (delay || controller.refresh) pollTimer = setTimeout(() => {
+                if (epoch === runEpoch) void poll(id,first && offline);
+            },delay);
+        }
+    }
+}
+
+async function applySnapshot(id,first,current,data,signal) {
     const previous=run?.status;
     if (offline) {
         clearConnection();
@@ -1492,7 +1537,11 @@ async function poll(id, first = false) {
     clockSample = Timeline.observeClock(run,clockSample,data.server_time,data.active_time,performance.now());
     if (project && run?.status) {
         const record = project.runs.find(row => row.id === id);
-        if (record) record.status = run.status;
+        if (record) {
+            record.status = run.status;
+            const selected = $("history").querySelector("button.active");
+            if (selected) selected.title = record.task + " · " + (states[record.status] || record.status);
+        }
     }
     if (first && documentMode === "update" && run && run.status !== "COMPLETED" && updateForRun !== id) void openUpdate();
     if (run?.status === "COMPLETED" && previous !== "COMPLETED") deliveryPollUntil = Date.now() + 15000;
@@ -1503,11 +1552,11 @@ async function poll(id, first = false) {
     renderStageDelivery();
     if (data.queued || (run?.status === "RUNNING" && !run.recoverable_checkpoint) ||
         (stageDelivery?.status === "pending" && Date.now() < deliveryPollUntil)) {
-        pollTimer = setTimeout(() => void poll(id),950);
+        return 950;
     } else if (!first && previous !== run?.status && project) {
         const selected = project.path;
         try {
-            const refreshed = await api("project?path=" + encodeURIComponent(selected));
+            const refreshed = await api("project?path=" + encodeURIComponent(selected),undefined,signal);
             if (current() && project?.path === selected) {
                 project = refreshed;
                 showHistory();
@@ -1517,6 +1566,7 @@ async function poll(id, first = false) {
             if (current()) notice("运行已读回，暂未刷新工程历史列表。重新选择当前工程可再次读取。",true);
         }
     }
+    return run?.status==="PAUSED" || run?.recoverable_checkpoint ? 6000 : 0;
 }
 
 function renderStageDelivery() {
@@ -2004,7 +2054,8 @@ $("pause").onclick = () => void changeRun("pause");
 $("exit").onclick = async () => {
     try {
         await api("exit", {});
-        clearTimeout(pollTimer);
+        closedSession = true;
+        resetPoll();
         document.querySelectorAll("button, input, textarea, select").forEach(element => element.disabled = true);
         notice("工作台已退出，可以关闭此页面。");
     } catch (error) {

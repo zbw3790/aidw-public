@@ -12,7 +12,8 @@ from time import monotonic, sleep, time
 from . import network
 from .client import ClientError
 from .winprocess import OwnedProcess, ProcessUnknown, StartFailure, console_broker, quiescent
-from .workflow import WorkerFailure
+from .workflow import WorkerFailure, IncompleteReply
+from .proposal import ProposalError
 
 EVENT_LIMIT = 1024 * 1024
 RESULT_LIMIT = 128 * 1024
@@ -492,14 +493,15 @@ class NativeCodex:
         try:
             with result_file.open("rb") as stream:
                 raw = stream.read(RESULT_LIMIT + 1)
-            if len(raw) > RESULT_LIMIT or not events.finished:
-                raise ValueError("Codex 结果超限或缺少回合结束事件。")
+            if not events.finished or len(raw) > RESULT_LIMIT:
+                self.keep_unsettled(result_file, options.get("turn"))
+                raise IncompleteReply("Codex 结果超限或缺少回合结束事件。")
             try:
                 output = raw.decode("utf-8") if schema is None else json.loads(raw)
             except (ValueError, UnicodeError) as error:
-                raise ValueError("Codex 返回了无效的结果编码或格式。") from error
+                raise ProposalError("INVALID_JSON", "response", "Codex 返回了无效的结果编码或格式。", kind="proposal_json") from error
         except OSError as error:
-            raise ValueError("Codex 没有写入结果。") from error
+            raise IncompleteReply("Codex 没有写入结果。") from error
         except ValueError:
             self.keep_unsettled(result_file, options.get("turn"))
             raise

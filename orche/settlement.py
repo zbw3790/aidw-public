@@ -95,6 +95,11 @@ def pending_receipt(journal, state, pending):
     if (pending["stage"] != state["stage"] or pending["revision"] != state.get("plan_revision", 0)
             or pending["turn"] != state["turns"]):
         return None
+    if "step_id" in pending:
+        progress = state["progress"]
+        if (pending["actual_revision"], pending["generation"], pending["step_id"]) != (
+                progress["revision"], progress["generation"], progress["current"]):
+            return None
     record = bounded_json(receipt_path(journal, state, pending["turn"]))
     if record["binding"] != binding(state, pending):
         raise ValueError("暂存回执关联不符。")
