@@ -149,13 +149,22 @@ def adaptive_receipt(journal, state, row):
     trace = model.get("lifecycle", {})
     turn = row["turn"]
     reply = f"turn-{turn}.unsettled.json"
+    cwd = Path(state["workspace"])
+    if row.get("stage") == "test":
+        if state.get("work_binding"):
+            managed = journal.workspaces.worker_paths(state, "test", row.get("work_resources"))
+            if managed is None:
+                return None
+            cwd = managed[0]
+        else:
+            cwd = journal.location(state["id"]) / "test-work"
     if (model.get("unsettled_reply") != reply or model.get("exit_code") != 0
             or model.get("turn_started") is not True or model.get("turn_completed") is not True
             or trace.get("main_exit_code") != 0
             or trace.get("cleanup_action") not in {None, "unverified_children", "broker_cleanup", "unknown_residue"}
             or not all(type(trace.get(key)) in (int, float) and trace[key] >= row["started_at"]
                        for key in ("main_exit_at", "job_empty_at", "streams_drained_at"))
-            or Path(process["cwd"]).resolve(strict=True) != Path(state["workspace"]).resolve(strict=True)):
+            or Path(process["cwd"]).resolve(strict=True) != cwd.resolve(strict=True)):
         return None
     folder = journal.location(state["id"])
     activity = folder / f"turn-{turn}.jsonl"

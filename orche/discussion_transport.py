@@ -199,6 +199,12 @@ def run(worker, workspace, prompt, schema, directory, options, launched):
                 if method == "item/completed":
                     commands.append({"command": str(item.get("command", ""))[:500], "exit_code": item.get("exitCode")})
             if item.get("type") == "mcpToolCall" and item.get("server") == "aidw_bound_materials" and method == "item/completed":
+                arguments = item.get("arguments") or {}
+                observed_result = item.get("result") or {}
+                activity({"kind": "material_tool.item.completed", "status": item.get("status"),
+                          "attachment_id": arguments.get("id") if isinstance(arguments, dict) else None,
+                          "read_ok": bool(observed_result.get("content")) and not (
+                              observed_result.get("isError") or observed_result.get("is_error"))})
                 commands.append({"tool": item.get("tool"), "server": item["server"], "status": item.get("status"),
                                  "arguments": item.get("arguments"), "id": item.get("id")})
         if method == "item/agentMessage/delta":

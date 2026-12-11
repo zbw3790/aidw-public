@@ -6,14 +6,12 @@ from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 
-if sys.version_info < (3, 12):
-    raise SystemExit("AIDW Orchestrator requires Python 3.12 or newer. Check the Python selected by the launcher.")
-
 if sys.flags.isolated:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from orche.journal import RunError
 from orche.native import NativeCodex
+from orche.runtime import VERSION
 from orche.service import Service
 from orche.settings import DEFAULTS, LIMITS, catalog_default, check_model, model_settings, validate
 from orche.workflow import ROLES, WorkerFailure, response, schema
@@ -79,6 +77,7 @@ def probe(service, model, effort):
 
 def main(argv=None, *, state_root=None, worker_factory=NativeCodex):
     parser = argparse.ArgumentParser(description="AIDW Orchestrator 本地开发")
+    parser.add_argument("--version", action="version", version=f"AIDW Orchestrator {VERSION}")
     commands = parser.add_subparsers(dest="action", required=True)
     start = commands.add_parser("start", help="立即提交并运行当前项目任务")
     start.add_argument("--project", type=Path, default=Path.cwd())

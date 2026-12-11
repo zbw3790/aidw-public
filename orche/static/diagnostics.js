@@ -46,8 +46,10 @@ const Diagnostics = (() => {
         const node = make("details"), title = make("summary");
         node.dataset.eventId = row.id;
         node.className = row.level === "WARNING" || row.level === "ERROR" ? "diagnostic-warning" : "";
-        title.textContent = [new Date(row.at * 1000).toLocaleString(), row.level, row.module, row.event,
-            row.role, row.turn && "#" + row.turn, row.run?.slice(0, 8)].filter(Boolean).join(" · ");
+        const severity = make("span",row.level || "级别未知");
+        severity.className = "badge "+(["ERROR","WARNING","CRITICAL"].includes(row.level) ? "warn" : "");
+        title.append(severity,make("strong",row.event),make("small",[new Date(row.at * 1000).toLocaleString(),
+            row.module,row.role,row.turn && "#" + row.turn,row.run?.slice(0,8)].filter(Boolean).join(" · ")));
         const body = make("pre", JSON.stringify(row, null, 2));
         const copy = make("button", "复制事件");
         copy.type = "button";
@@ -59,6 +61,16 @@ const Diagnostics = (() => {
     function render(result, scope, append) {
         latest = result;
         const info = result.runtime, state = result.state;
+        byId("diagnostic-health").replaceChildren(...[
+            ["工作台版本",info.version,"PID "+info.pid],
+            ["在途调用",String(result.active_workers),"实际执行状态"],
+            ["恢复",result.fault ? "待核对" : "暂无故障",state ? state.stage+" · #"+state.turns : "系统范围"]
+        ].map(([label,value,context]) => {
+            const card=make("article");
+            card.className="metric-tile";
+            card.append(make("span",label),make("strong",value),make("small",context));
+            return card;
+        }));
         byId("diagnostic-summary").textContent = [info.version, "PID " + info.pid, info.source,
             "在途调用 " + result.active_workers, state && (state.status + " · " + state.stage + " · #" + state.turns),
             result.health?.potential_gap && "日志曾写入失败，可能存在缺失",

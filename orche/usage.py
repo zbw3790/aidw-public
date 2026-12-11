@@ -34,6 +34,7 @@ def observation(row, role, ident, model):
     elapsed = round(finished - started, 3) if all(type(v) in {int, float} for v in (started, finished)) and finished >= started else None
     return {"id": ident, "role": role, "status": row.get("outcome", row.get("status")),
             "model": model.get("requested") or model.get("selected") or row.get("model"),
+            "started": started,
             "seconds": elapsed, **counts, "prompt_bytes": integer(row.get("prompt_bytes"))}
 
 

@@ -92,7 +92,11 @@ def expected_scope(journal, state, role, client):
     stage = network.role_stage(role)
     try:
         client.check()
-        workspace, env, roots = network.role_environment(stage, Path(state["workspace"]), journal.location(state["id"]))
+        managed = journal.workspaces.worker_paths(state, stage)
+        if state.get("work_binding") and stage in network.WRITE_STAGES and managed is None:
+            return None
+        workspace, env, roots = network.role_environment(stage, Path(state["workspace"]),
+                                                         journal.location(state["id"]), managed=managed)
         return {"run": state["id"], "role": stage, "workspace": network.workspace_id(workspace),
                 "temp": network.workspace_id(env["TEMP"]) if stage in network.WRITE_STAGES else None,
                 "client_version": client.version, "environment_id": network.environment_id(client.path, stage, workspace, env, roots)}

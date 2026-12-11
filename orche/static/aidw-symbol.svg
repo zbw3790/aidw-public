@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" role="img">
+  <title>AIDW</title>
+  <rect x="1" y="1" width="46" height="46" rx="10" fill="#101a29" stroke="#354e6c" stroke-width="1.5"/>
+  <path d="M12 34 23.5 12 36 34M17 25h12" fill="none" stroke="#3790FF" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="31.2" cy="25.5" r="3" fill="#d7e9ff" stroke="#101a29" stroke-width="1.5"/>
+</svg>

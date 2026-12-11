@@ -15,6 +15,7 @@ from uuid import uuid4
 from .journal import RunError
 from . import folder_picker
 from .attachments import IMAGE_TYPES, verify
+from .analytics import Analytics, date_bounds
 from .discussion_streams import DiscussionStreams
 from .knowledge import fact_rows
 from .plans import check_text, revisions
@@ -31,6 +32,7 @@ class Workbench(ThreadingHTTPServer):
     def __init__(self, service, port):
         super().__init__(("127.0.0.1", port), Handler)
         self.service = service
+        self.analytics = Analytics(service)
         self.host = f"127.0.0.1:{self.server_port}"
         self.url = "http://" + self.host
         self.runtime = instance(self.url, service.journal.root)
@@ -44,6 +46,7 @@ class Workbench(ThreadingHTTPServer):
         self.network_checks = {}
         self.streams = DiscussionStreams(service.discussions, self.closing)
         self.notifications = Notifications()
+        service.journal.workspaces.request_sweep()
         self.service.journal.events.emit("workbench", "service.started", data=self.runtime)
 
     def launch(self, ident, operation, submission=None, *, project=None):
@@ -102,6 +105,11 @@ class Workbench(ThreadingHTTPServer):
                 return {"queued": True, "id": ident}
             raise
         changes = revisions(self.service.journal, ident)
+        # Skill bodies and executable content are read only through the scoped detail endpoint.
+        state["history"] = [row | {"skill_observations": [
+            {key: value for key, value in item.items() if key != "content"}
+            for item in row["skill_observations"]]} if row.get("skill_observations") else row
+            for row in state["history"]]
         return {"run": state, "activity": self.service.activity(state), "plan_updates": changes, "server_time": time(),
                 "notifications": self.notifications.status, "usage": breakdown(run_rows(state)),
                 "stage_delivery": self.service.deliveries.status(state),
@@ -191,6 +199,7 @@ class Workbench(ThreadingHTTPServer):
 
     def stop_owned(self):
         self.closing.set()
+        self.service.journal.workspaces.stop_maintenance()
         self.streams.close()
         self.notifications.close()
         with self.guard:
@@ -262,7 +271,8 @@ class Handler(BaseHTTPRequestHandler):
         folder = events.directory / "bundles"
         bundles = sorted(folder.glob(events.bundle_prefix(state, project) + "*.zip"),
                          key=lambda path: path.stat().st_mtime, reverse=True)
-        return service.journal.events.query(filters, cursor=query.get("cursor", ""), limit=25) | {
+        return service.journal.events.query(filters, cursor=query.get("cursor", ""), limit=25,
+                                           time_bounds=date_bounds(query)) | {
             "runtime": self.server.runtime, "active_workers": service.active_workers,
             "state": {key: state.get(key) for key in ("id", "status", "stage", "turns", "pause_source")} if state else None,
             "recovery": service.recovery_context(state),
@@ -277,9 +287,15 @@ class Handler(BaseHTTPRequestHandler):
             return
         static = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
                   "/diagnostics.js": ("diagnostics.js", "text/javascript"),
+                  "/storage.js": ("storage.js", "text/javascript"),
                   "/timeline.js": ("timeline.js", "text/javascript"),
+                  "/monitor.js": ("monitor.js", "text/javascript"),
                   "/markdown.js": ("markdown.js", "text/javascript"),
-                  "/style.css": ("style.css", "text/css")}
+                  "/style.css": ("style.css", "text/css"), "/workbench-ui.css": ("workbench-ui.css", "text/css"),
+                  "/insights.js": ("insights.js", "text/javascript"), "/flow.js": ("flow.js", "text/javascript"),
+                  "/editor.js": ("editor.js", "text/javascript"),
+                  "/aidw-symbol.svg": ("aidw-symbol.svg", "image/svg+xml"),
+                  "/aidw-lockup.svg": ("aidw-lockup.svg", "image/svg+xml")}
         if parts.path in static:
             name, kind = static[parts.path]
             body = (ASSETS / name).read_bytes()
@@ -298,10 +314,16 @@ class Handler(BaseHTTPRequestHandler):
             service = self.server.service
             if parts.path == "/api/settings":
                 result = service.settings()
+            elif parts.path == "/api/storage":
+                result = service.journal.workspaces.overview()
             elif parts.path == "/api/info":
                 result = {**self.server.runtime, "server_time": time(), "notifications": self.server.notifications.status}
             elif parts.path == "/api/project":
                 result = service.project(query.get("path"))
+            elif parts.path == "/api/overview":
+                result = self.server.analytics.overview(query)
+            elif parts.path == "/api/insights":
+                result = self.server.analytics.usage(query)
             elif parts.path == "/api/stage-defaults":
                 project = service.project_path(query.get("path"))
                 chosen = query.get("preceding")
@@ -316,6 +338,8 @@ class Handler(BaseHTTPRequestHandler):
             elif parts.path == "/api/network":
                 project, state, _ = service.network_scope(query.get("path"), query.get("id"))
                 result = service.network_context(project, state)
+            elif parts.path == "/api/skills":
+                result = service.skill_view(query.get("path"), query.get("id"), query.get("skill"))
             elif parts.path == "/api/diagnostics":
                 result = self.diagnostics(query)
             elif parts.path == "/api/diagnostic-download":
@@ -406,8 +430,24 @@ class Handler(BaseHTTPRequestHandler):
     def dispatch(self, service, data):
         if self.path == "/api/settings":
             result = service.save_settings(data.get("options"))
+        elif self.path == "/api/storage-settings":
+            result = service.journal.workspaces.save_settings(data, service.settings()["projects"])
+        elif self.path == "/api/storage-scan":
+            if data.get("cancel") is True:
+                service.journal.workspaces.scan_stop.set()
+                result = {"cancel_requested": True}
+            else:
+                result = service.journal.workspaces.scan()
+        elif self.path == "/api/storage-retain":
+            service.journal.workspaces.retain(data.get("id"), data.get("retain"))
+            result = {"saved": True}
+        elif self.path == "/api/pick-storage":
+            from .workspace_inputs import local_directory
+            result = self.server.pick_project(local_directory(data["path"]) if data.get("path") else None)
         elif self.path == "/api/network-check":
             result = self.server.network_check(data)
+        elif self.path == "/api/skills":
+            result = service.skill_change(data)
         elif self.path == "/api/network-check-stop":
             result = self.server.network_check(data, cancel=True)
         elif self.path == "/api/recovery-evidence":

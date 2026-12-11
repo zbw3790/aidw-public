@@ -20,7 +20,8 @@ from .runtime import build
 from .settings import DEFAULTS, ROLE_NAMES, read_json, role_options, validate, write_json
 from .stage_packages import sources as stage_sources
 from .usage import breakdown, discussion_rows, run_rows
-from .workflow import ROLES, drive, work_root
+from .workflow import ROLES, drive, sync_skills, work_root
+from .skills import Skills
 
 
 def ignore(_):
@@ -43,6 +44,7 @@ class Service:
         self.knowledge = Knowledge(self.journal)
         self.attachments = Attachments(self.journal)
         self.deliveries = Deliveries(self.journal, self.knowledge, self.attachments)
+        self.skills = Skills(self.journal)
 
     def cli(self):
         with self.catalog_lock:
@@ -53,7 +55,7 @@ class Service:
             raise RunError("请选择一个已有工程目录。")
         project = Path(value).expanduser().resolve(strict=True)
         if (not project.is_dir() or self.journal.root.is_relative_to(project)
-                or project.is_relative_to(self.journal.root)):
+                or project.is_relative_to(self.journal.root) or self.journal.workspaces.conflicts(project)):
             raise RunError("请选择与协调器运行数据目录分开的工程目录。")
         return project
 
@@ -292,6 +294,8 @@ class Service:
                 # still covers this capture and the preceding knowledge sync.
                 delivery = self.deliveries.generate(state, historical=False)
                 self.journal.events.emit("delivery", "stage.delivered", state=state, data=delivery)
+                if state.get("work_binding"):
+                    self.journal.workspaces.request_sweep()
             except (OSError, ValueError) as error:
                 # Even an unavailable delivery directory never changes the
                 # committed engineering verdict. Its endpoint can retry later.
@@ -392,6 +396,31 @@ class Service:
         workspace = Path(state["workspace"]) if state else project
         return project, state, workspace
 
+    def skill_view(self, path, run, skill=None):
+        project = self.registration(path)
+        _, state, workspace = self.network_scope(project, run)
+        if skill:
+            return self.skills.detail(workspace, skill)
+        return self.skills.list(workspace, isolated=bool(state and state["isolated"]))
+
+    def skill_change(self, data):
+        project = self.registration(data.get("path"))
+        _, state, workspace = self.network_scope(project, data.get("id"))
+        if data.get("action") == "resync":
+            if not state or state["status"] == "RUNNING" or state.get("pending"):
+                raise RunError("请在没有在途工种的原运行检查点补存。")
+            with self.journal.project(project):
+                current = self.journal.read(state["id"])
+                if current["status"] == "RUNNING" or current.get("pending"):
+                    raise RunError("原运行已进入执行，暂不补存。")
+                sync_skills(self.journal, current)
+                if current.get("skills_issue"):
+                    raise RunError(current["skills_issue"])
+        else:
+            self.skills.change(workspace, data.get("skill"), data.get("etag"), data.get("action"),
+                               data.get("body"), isolated=bool(state and state["isolated"]))
+        return self.skills.list(workspace, isolated=bool(state and state["isolated"]))
+
     def network_record(self, project, state, choice, stage):
         ident = state["id"] if state else "project"
         return self.journal.root / "network-checks" / project_key(project) / f"{ident}.{choice}.{stage}.json"
@@ -429,6 +458,9 @@ class Service:
         urls = ([target] if target else [*network.DEFAULT_URLS, extra] if extra else network.DEFAULT_URLS)
         network.validate_urls(urls)
         directory = self.journal.location(ident) if ident else None
+        managed = self.journal.workspaces.worker_paths(state, stage) if state else None
+        if recovery_scope and state and state.get("work_binding") and stage in network.WRITE_STAGES and managed is None:
+            raise RunError("尚无可核验的原工种工作资源，不能用旧路径进行恢复复验。")
         role_workspace = directory / "test-work" if directory and stage == "test" else workspace
         reference = self.journal.root / "network-checks" / project_key(project)
         reference.mkdir(parents=True, exist_ok=True)
@@ -440,7 +472,10 @@ class Service:
             from tempfile import TemporaryDirectory
             with TemporaryDirectory(prefix="network-", dir=reference) as probe:
                 fixture = Path(probe)
-                if recovery_scope and directory:
+                if managed is not None:
+                    role_workspace, env, roots = network.role_environment(stage, workspace, directory, managed=managed)
+                    scope = "所选 Run 实际绑定的工种环境"
+                elif recovery_scope and directory:
                     role_workspace, env, roots = network.role_environment(stage, workspace, directory, create=True)
                     scope = "所选 Run 的实际角色工作目录"
                 elif stage == "test" and (directory is None or not role_workspace.is_dir()):

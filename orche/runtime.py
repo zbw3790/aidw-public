@@ -12,7 +12,8 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 
 from .journal import project_key
 
-VERSION = "r11-fix (public source)"
+VERSION = "v0.5.0-rc.4"
+PRODUCT_VERSION = "v0.5.0"
 SOURCE = Path(__file__).resolve().parents[1]
 
 
@@ -23,7 +24,7 @@ def build():
     files.extend(path for path in (SOURCE / "orche/static").iterdir() if path.is_file())
     manifest = {path.relative_to(SOURCE).as_posix(): sha256(path.read_bytes()).hexdigest() for path in files}
     digest = sha256(json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    return {"version": VERSION, "source": "sha256:" + digest}
+    return {"version": VERSION, "product_version": PRODUCT_VERSION, "source": "sha256:" + digest}
 
 
 def windows_listeners():

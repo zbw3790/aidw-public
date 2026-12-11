@@ -1,11 +1,10 @@
-# Source snapshot
+# Source snapshot v0.5.0
 
-This distribution is derived from the verified AIDW Orchestrator r11-fix baseline.
-The upstream runtime identity is `sha256:09c3d687a2e8530c99f7c99c17546f8594806ce70a1140af5fec12194d119552`.
-The public runtime identity is `sha256:a0d9154d5a5ad9b8f99ef3ed054b64997fb5cefc6f2357f8f6a028abb855f952`.
+The v0.5.0 source tag tracks an independent public packaging of AIDW Orchestrator v0.5.0-rc.4.
 
-The public runtime digest covers the Windows launcher, the English README, the Python entry point,
-the runtime modules, and the workbench assets. The Git tree also covers the Chinese guide and
-synthetic sample. The two identities serve different purposes.
+- Accepted internal runtime SHA-256 sha256:90a5f3dd732d41845b893f9098fb23cd5dfc2f5d9ae0c203dce70c3ee5460e47
+- Public runtime SHA-256 sha256:0f9f1b904a4e4981905d848e4bfa3fb1001aa02693e65086806d12f0ab16b60c
 
-Tag `r11-fix` identifies this source snapshot. The production release remains v0.1.
+The Windows launcher, Python entry point, Python modules and workbench assets match the accepted runtime files. The English README participates in the runtime digest. The Git tree also covers the Chinese README, guides, the synthetic example and the screenshot. The production release recorded by the project is v0.1.
+
+The source SHA shown by the workbench is computed from the files at startup. The displayed product version is v0.5.0 and its build label is v0.5.0-rc.4.

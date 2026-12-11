@@ -113,7 +113,7 @@ class Telemetry:
     def segment(self, number):
         return self.directory / f"events-{number:09d}.jsonl"
 
-    def query(self, filters=None, *, cursor="", limit=50):
+    def query(self, filters=None, *, cursor="", limit=50, time_bounds=(None,None)):
         filters = filters or {}
         limit = min(max(int(limit), 1), 150)
         files = sorted(self.directory.glob("events-*.jsonl"), reverse=True)
@@ -149,6 +149,11 @@ class Telemetry:
                     damaged += 1
                     continue
                 if any(str(row.get(key, "")) != value for key, value in filters.items() if key != "q" and value):
+                    continue
+                begin,end = time_bounds
+                at = row.get("at")
+                if (begin is not None or end is not None) and (type(at) not in {int,float} or
+                        begin is not None and at < begin or end is not None and at >= end):
                     continue
                 if keyword and keyword not in json.dumps(row, ensure_ascii=False).casefold():
                     continue

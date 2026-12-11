@@ -38,7 +38,8 @@ def environment_id(executable, stage, workspace, env, extra_roots):
         stamps.append((workspace_id(item), stamp))
     bound_keys = PROXY_KEYS | {"codex_home", "ssl_cert_file", "ssl_cert_dir"}
     if stage in WRITE_STAGES:
-        bound_keys |= {"temp", "tmp"}
+        bound_keys |= {"temp", "tmp", "gradle_user_home", "cargo_home", "nuget_packages", "dotnet_cli_home",
+                       "java_tool_options", "aidw_test_base"}
     relevant = {key.casefold(): value for key, value in env.items() if key.casefold() in bound_keys}
     facts = [workspace_id(executable), file_stamp(executable), stage, workspace_id(path), launch_policy(stage),
              [workspace_id(root) for root in extra_roots], stamps, relevant]
@@ -206,11 +207,18 @@ def check(executable, version, stage, workspace, choice, env, stop, *, urls=DEFA
     return output
 
 
-def role_environment(stage, workspace, directory, *, create=False):
+def role_environment(stage, workspace, directory, *, create=False, managed=None):
     env = os.environ.copy()
     env.update(PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
     if stage not in WRITE_STAGES:
         return workspace, env, ()
+    if managed is not None:
+        workspace, temporary, roots, additions = managed
+        for key in {*additions, "TEMP", "TMP"}:
+            for old in [name for name in env if name.casefold() == key.casefold()]:
+                env.pop(old)
+        env.update(additions, TEMP=str(temporary), TMP=str(temporary))
+        return workspace, env, roots
     if stage == "test":
         workspace = directory / "test-work"
         if create:

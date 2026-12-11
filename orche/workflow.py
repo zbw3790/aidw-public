@@ -4,13 +4,15 @@ from pathlib import Path
 from time import time
 from uuid import uuid4
 
-from . import recovery, steps
+from . import network, recovery, steps
 from .journal import RunError
 from .knowledge import Knowledge, fact_rows, preview
 from .plans import consume
 from .settlement import adaptive_receipt, interrupted_worker, legacy_receipt, pending_receipt, stage_receipt
 from .runtime import build
 from .settings import role_options
+from .skills import Skills
+from .skill_turn import TurnSkills
 
 STEPS = ("plan", "develop", "review", "test", "accept")
 ROLES = {"plan": "Planner", "replan": "Planner", "develop": "Developer", "review": "Reviewer", "test": "Tester",
@@ -52,7 +54,7 @@ class WorkerFailure(RuntimeError):
         self.kind = kind
 
 
-def schema(stage, *, include_knowledge=True, adaptive=False):
+def schema(stage, *, include_knowledge=True, adaptive=False, skill_review=False):
     properties = steps.schema_fields() if adaptive and stage in steps.PLANNER else {"summary": {"type": "string"}}
     if stage == "develop":
         properties["files"] = {"type": "array", "items": {"type": "string"}}
@@ -70,14 +72,28 @@ def schema(stage, *, include_knowledge=True, adaptive=False):
                 "statement": {"type": "string"}, "supersedes": {"type": "string"}}
         properties["knowledge"] = {"type": "array", "items": {"type": "object", "properties": fact,
                                   "required": list(fact), "additionalProperties": False}}
+    if skill_review:
+        review = {"turn": {"type": "integer"}, "revision": {"type": "string"},
+                  "verdict": {"type": "string", "enum": ["verified", "defer"]}}
+        properties["skill_decisions"] = {"type": "array", "items": {"type": "object", "properties": review,
+                                        "required": list(review), "additionalProperties": False}}
     return {"type": "object", "properties": properties, "required": list(properties),
             "additionalProperties": False}
 
 
 def response(stage, raw, *, state=None):
     if state and "progress" in state and stage in steps.PLANNER:
+        judgments = raw.get("skill_decisions") if isinstance(raw, dict) else None
+        if judgments is not None:
+            raw = {key: value for key, value in raw.items() if key != "skill_decisions"}
         steps.decision(state, raw)
-        return {**raw, "knowledge": fact_rows(raw["knowledge"])} if "knowledge" in raw else raw
+        result = {**raw, "knowledge": fact_rows(raw["knowledge"])} if "knowledge" in raw else raw.copy()
+        if isinstance(judgments, list) and len(judgments) <= 12:
+            result["skill_decisions"] = [item for item in judgments if isinstance(item, dict)
+                                         and set(item) == {"turn", "revision", "verdict"} and type(item["turn"]) is int
+                                         and isinstance(item["revision"], str) and len(item["revision"]) == 64
+                                         and item["verdict"] == "verified"]
+        return result
     required = schema(stage, include_knowledge=False)["properties"]
     keys = raw.keys() - {"knowledge"} if isinstance(raw, dict) else set()
     legacy_developer = stage == "develop" and keys == {"summary"}
@@ -102,7 +118,7 @@ def response(stage, raw, *, state=None):
     return raw
 
 
-def prompt(state, *, command_log=None, network_context=None):
+def prompt(state, *, command_log=None, network_context=None, skill_context=None, workspace_context=None):
     stage, results = state["stage"], state["results"]
     task_label = "用户计划文档 PLAN.md" if state.get("plan_document") else "用户任务"
     adaptive = "progress" in state
@@ -128,6 +144,8 @@ def prompt(state, *, command_log=None, network_context=None):
             material["依次应用的 PLAN_UPDATE.md"] = state["plan_updates"]
     if network_context:
         material["开发网络（程序观测）"] = network_context
+    if workspace_context:
+        material["受管工作资源"] = workspace_context
     if stage == "replan":
         material["变更前角色结果"] = state.get("previous_plan_results")
     if "project_context" in state:
@@ -167,6 +185,8 @@ def prompt(state, *, command_log=None, network_context=None):
             material["本轮回执来源与未验证事项"] = notes
     if stage == "accept" and state.get("pause_source") == "acceptance_cleanup":
         material["验收回合接续"] = "先前验收的进程清理影响待核查，依据实际工程及当轮独立证据作最小必要确认。"
+    if skill_context:
+        material["当前技能材料与选用方式"] = skill_context
     instruction = steps.GUIDE if adaptive and stage in steps.PLANNER else INSTRUCTIONS[stage]
     if adaptive and stage not in steps.PLANNER:
         instruction += ("以实际执行步骤中的 assignment 和目标为本回合交付，保留已通过成果。"
@@ -331,7 +351,8 @@ def commit_result(journal, state, row, *, apply=True):
                 state["results"].pop("test", None)
             state["results"][stage] = output
             steps.record_worker(state, row, historical=historical)
-            consume(journal, state)
+            if consume(journal, state):
+                row["superseded_by_update"] = state["plan_revision"]
     elif apply:
         state["results"][stage] = output
         if not consume(journal, state):
@@ -341,6 +362,16 @@ def commit_result(journal, state, row, *, apply=True):
                         data={"outcome": row["outcome"], "result": output, "model": row.get("model"),
                               "status": state["status"], "decision_applied": row.get("decision_applied")},
                         origin="mixed")
+    if row.get("work_resources"):
+        try:
+            journal.workspaces.settled(state, row)
+        except (OSError, ValueError) as error:
+            journal.events.emit("storage", "settlement.deferred", level="WARNING", state=state,
+                                data={"kind": type(error).__name__, "turn": row["turn"]})
+    elif state.get("work_binding"):
+        journal.workspaces.request_sweep()
+    if apply and not historical:
+        sync_skills(journal, state)
     if apply and not historical and output.get("knowledge"):
         try:
             Knowledge(journal).record_turn(state, row)
@@ -351,6 +382,47 @@ def commit_result(journal, state, row, *, apply=True):
                 journal.save(state)
             except OSError:
                 pass
+
+
+def sync_skills(journal, state):
+    if not any(row.get("skill_observations") for row in state["history"]):
+        return
+    try:
+        library = Skills(journal)
+        library.sync(state)
+        workspace = Path(state["workspace"])
+        touched = {"p-" + item["content"]["name"] if item["action"] == "verify" else item["action"]
+                   for row in state["history"] for item in row.get("skill_observations", [])}
+        status = [{key: row[key] for key in ("id", "scope", "revision", "status", "last_verified")}
+                  for row in library.list(workspace)["skills"] if row["id"] in touched]
+        if state.get("skills_status") != status or "skills_issue" in state:
+            state["skills_status"] = status
+            state.pop("skills_issue", None)
+            journal.save(state)
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        state["skills_issue"] = "技能证据尚待同步（" + type(error).__name__ + "）。已结算工程结果保留。"
+        journal.events.emit("skills", "sync.pending", state=state, data={"reason": state["skills_issue"]},
+                            level="WARNING")
+        try:
+            journal.save(state)
+        except OSError:
+            pass
+
+
+def skill_review_rows(state):
+    if state["stage"] not in steps.PLANNER or not state.get("progress", {}).get("current"):
+        return []
+    step = state["progress"]["current"]
+    result = []
+    for row in reversed(state["history"]):
+        if row.get("step_id") != step or row.get("superseded_by_update"):
+            continue
+        for item in row.get("skill_observations", []):
+            if item["status"] == "observed":
+                result.append((row, item))
+            if len(result) >= 8:
+                return result[:8]
+    return result
 
 
 def recover_adaptive(journal, state, worker):
@@ -463,6 +535,7 @@ def _drive(journal, state, worker, notify, started, should_stop, network_context
     journal.events.emit("workflow", "run.resumed" if state["turns"] else "run.started", state=state,
                         data={"stage": state["stage"], "turns_used": state["turns"], "repairs_used": state["repairs"]})
     started(state)
+    sync_skills(journal, state)
     recovery_checked = False
     probed = set()
     client = getattr(worker, "client", None)
@@ -496,11 +569,28 @@ def _drive(journal, state, worker, notify, started, should_stop, network_context
             selection = role_options(options, ROLES[stage])
             if not selection["enabled"]:
                 return pause(journal, state, f"{ROLES[stage]} 已停用。启用该工种后继续。")
+            resources = None
+            managed = None
+            resource_facts = None
+            if state.get("work_binding"):
+                try:
+                    journal.workspaces.admission(state)
+                    if stage in network.WRITE_STAGES:
+                        resources = journal.workspaces.prepare(state, stage, state["turns"] + 1)
+                        managed = journal.workspaces.worker_paths(state, stage, resources)
+                        resource_facts = journal.workspaces.worker_facts(resources)
+                        if managed is None:
+                            raise RunError("无法核验新工种的受管目录。")
+                        state.setdefault("work_roles", {})[stage] = resources
+                except (OSError, ValueError) as error:
+                    return pause(journal, state, str(error), "workspace_storage")
             state["turns"] += 1
             pending = {"stage": stage, "turn": state["turns"], "process": None, "started_at": time(),
                        "revision": state.get("plan_revision", 0),
                        "controller": build(),
                        "model": {"selected": selection["model"], "effort": selection["effort"]}}
+            if resources:
+                pending.update(work_resources=resources, work_facts=resource_facts)
             if adaptive:
                 active = state["progress"]
                 pending.update(step_id=active["current"], actual_revision=active["revision"], generation=active["generation"],
@@ -520,8 +610,12 @@ def _drive(journal, state, worker, notify, started, should_stop, network_context
 
         observed_faults = {}
         event_scope = {"project": state["project"], "id": state["id"], "pending": pending}
+        directory = journal.location(state["id"])
+        skills = TurnSkills(journal, Path(state["workspace"]), directory, stage,
+                            isolated=state["isolated"], managed=managed)
 
         def activity(fields):
+            skills.activity(fields)
             kind = fields.get("kind", "activity")
             category = recovery.classify(fields)
             evidence_id = journal.events.emit("native", kind, state=event_scope, data=fields,
@@ -541,20 +635,42 @@ def _drive(journal, state, worker, notify, started, should_stop, network_context
             observed_faults.clear()
 
         try:
-            directory = journal.location(state["id"])
+            skill_context = skills.context()
+            if review := skill_review_rows(state):
+                skill_context["需要 Planner 判断的技能证据"] = skills.review(review)
+                skill_context["评估方式"] = (
+                    "与接受工程步骤分别判断。确认方法适用、证据支持工程目标且可重复时在 skill_decisions "
+                    "引用实际 turn 和 revision 并给 verified。材料通过绑定附件工具按需读取。"
+                    "无充分依据可留空，工程步骤照常裁定。")
+            workspace_context = None
+            if managed is not None:
+                cwd, temporary, _, cache_environment = managed
+                workspace_context = {
+                    "实际角色目录": str(cwd), "工程输入": state["workspace"], "临时区": str(temporary),
+                    "依赖缓存环境": cache_environment, "准备记录": resource_facts,
+                    "独立测试": "读取当前输入，实际验证新候选。将必要原始材料写入测试目录 .aidw-evidence，"
+                             "若有 AIDW_TEST_BASE，仅从该目录读取稳定资源，可变输入和结果写入当前实例。"
+                             "如有绑定的复现文件名，将可执行的复现说明、工具版本和必要输入一并归档。"
+                             "需要保留完整现场时创建 .aidw-retain。使用当前缓存，异常时报告依赖原因。"}
             material = prompt(state, command_log=str(directory / f"turn-{pending['turn']}.jsonl"),
-                              network_context=network_context() if network_context else None)
+                              network_context=network_context() if network_context else None,
+                              skill_context=skill_context, workspace_context=workspace_context)
+            pending["skills_usage"] = skills.metrics(skill_context)
             pending["prompt_bytes"] = len(material.encode("utf-8"))
             journal.events.emit("workflow", "model.request", state=state, data={
                 "content": material, "content_policy": "redacted_bounded", "plan_revision": pending["revision"],
                 "selection": pending["model"], "controller": pending["controller"],
                 "materials": [{"id": item.get("id"), "sha256": item.get("sha256")}
                               for item in state.get("attachment_materials", []) if isinstance(item, dict)]})
-            completion, commands = worker.run(stage, Path(state["workspace"]), material, schema(stage, adaptive=adaptive),
+            completion, commands = worker.run(stage, Path(state["workspace"]), material,
+                                              schema(stage, adaptive=adaptive, skill_review=bool(review)),
                                               directory, selection | {
                                                   "stop_requested": stop_requested, "turn": pending["turn"],
                                                   "event_sink": activity,
-                                                  "attachment_materials": state.get("attachment_materials", [])}, launched)
+                                                  "managed_environment": managed,
+                                                  "skill_binding": bool(skills.session),
+                                                  "attachment_materials": list(state.get("attachment_materials", [])) + skills.materials},
+                                              launched)
             save_faults()
             journal.events.emit("workflow", "model.response", state=state, data={
                 "response": completion, "native": getattr(worker, "metadata", {}), "commands": commands},
@@ -579,6 +695,13 @@ def _drive(journal, state, worker, notify, started, should_stop, network_context
             else:
                 pending["exit_unverified"] = True
             state["failures"] += 1
+            if resources:
+                journal.save(state)
+                try:
+                    journal.workspaces.settled(state, state["history"][-1])
+                except (OSError, ValueError) as storage_error:
+                    journal.events.emit("storage", "settlement.deferred", level="WARNING", state=state,
+                                        data={"kind": type(storage_error).__name__})
             early_transient = kind == "transient" and pending["model"].get("turn_started") is False
             can_retry_developer = pending["process"] is None or kind in {"reply_format", "startup_checkpoint"} or early_transient
             if adaptive and safe and stage == "develop" and pending["process"] and not early_transient:
@@ -604,7 +727,15 @@ def _drive(journal, state, worker, notify, started, should_stop, network_context
         with journal.handoff(state["id"]):
             if stop_requested():
                 return pause(journal, state, "已停止；完整回执已保全，可在同一运行继续。", "stop")
-            commit_result(journal, state, {**pending, "outcome": "completed", "result": output, "finished_at": time()})
+            row = {**pending, "outcome": "completed", "result": output, "finished_at": time()}
+            row["skills_usage"] = skills.metrics(skill_context)
+            try:
+                origin = "native_cli" if client else "isolated_fixture"
+                if observations := skills.observations(raw, commands, source=origin, metadata=pending["model"]):
+                    row["skill_observations"] = observations
+            except (OSError, ValueError, KeyError, TypeError) as error:
+                row["skill_observation_issue"] = type(error).__name__
+            commit_result(journal, state, row)
         fault = recovery.active_fault(state)
         specific_network = fault and fault.get("endpoint_required")
         if (state["status"] == "RUNNING" and fault and fault["turn"] == pending["turn"]
@@ -623,7 +754,10 @@ def _drive(journal, state, worker, notify, started, should_stop, network_context
 
 def work_root(journal, state):
     original = Path(state["project"]).resolve(strict=True)
-    expected = journal.location(state["id"]) / "workspace" if state["isolated"] else original
+    expected = original
+    if state["isolated"]:
+        expected = (journal.workspaces.trusted_workspace(state) if state.get("work_binding")
+                    else journal.location(state["id"]) / "workspace")
     actual = Path(state["workspace"]).resolve(strict=True)
     if original != Path(state["project"]) or actual != expected or not actual.is_dir():
         raise RunError("运行工作区已经移动或改变。")

@@ -130,6 +130,7 @@ class Events:
                 self.activity(kind="material_tool." + kind, tool=item["tool"], server=item["server"],
                               tool_id=item.get("id"), status=item.get("status"),
                               attachment_id=arguments.get("id") if isinstance(arguments, dict) else None,
+                              read_ok=bool(result.get("content")) and not (result.get("isError") or result.get("is_error")),
                               image_mime=image.get("mimeType"), image_blocks=len(blocks),
                               encoded_chars=len(data) if isinstance(data, str) else None)
         if (kind == "item.completed" and isinstance(item, dict) and item.get("type") == "command_execution"
@@ -323,7 +324,11 @@ class NativeCodex:
         self.client = client
 
     def command(self, stage, workspace, schema_file, result_file, options):
-        temporary = result_file.parent / "developer-temp"
+        roots = options.get("managed_write_roots")
+        if roots is None:
+            roots = (result_file.parent / "developer-temp",) if stage == "develop" else ()
+        if stage not in network.WRITE_STAGES:
+            roots = ()
         material_args = []
         if options.get("attachment_materials"):
             from .discussion_transport import reader_arguments
@@ -335,7 +340,7 @@ class NativeCodex:
                 "-c", 'model_reasoning_effort=' + json.dumps(options.get("effort", "medium")),
                 *(["--output-schema", str(schema_file)] if schema_file else []),
                 "--output-last-message", str(result_file),
-                *(["--add-dir", str(temporary)] if stage == "develop" else []),
+                *(arg for root in roots for arg in ("--add-dir", str(root))),
                 *(["--model", options["model"]] if options["model"] else []), "-"]
 
     def broker_paths(self):
@@ -389,9 +394,18 @@ class NativeCodex:
                 schema_file = None
             result_file.unlink(missing_ok=True)
             phase = "prepare_work_directory"
-            workspace, env, _ = network.role_environment(stage, workspace, directory, create=True)
+            managed = options.get("managed_environment")
+            workspace, env, roots = network.role_environment(stage, workspace, directory, create=True, managed=managed)
             self.metadata["network"] = {"requested": "default", "role": stage,
                                         "requested_sandbox": network.sandbox(stage), "status": "requested"}
+            if self.client and options.get("skill_binding"):
+                try:
+                    self.metadata["skill_environment"] = network.environment_id(
+                        self.executable, stage, workspace, env, roots)
+                except (OSError, ValueError):
+                    self.metadata["skill_environment"] = None
+            if managed is not None:
+                options = options | {"managed_write_roots": roots}
             argv = self.command(stage, workspace, schema_file, result_file, options)
             phase = "prepare_stdin"
             with TemporaryFile(dir=directory) as input_file:

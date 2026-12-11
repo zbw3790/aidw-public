@@ -21,11 +21,15 @@ let streamState, streamEpoch = 0, staged = [];
 let updateForRun = null;
 let projectVersion = 0;
 let drafts = {direct: "", plan: "", update: ""};
-let view = "discussion", runtime, serverClock, clockRun, offline = false, offlineTime;
-let knowledge, knowledgeRequest = 0, knowledgeRun = null, runUsage;
+let view = "overview", runtime, clockSample, offline = false, offlineAt, runEpoch = 0;
+const notices = {
+    operation:{entry:$("operation-notice"),message:$("operation-message"),timer:null},
+    connection:{entry:$("connection-notice"),message:$("connection-message"),timer:null},
+};
+let knowledge, knowledgeRequest = 0, knowledgeRun = null;
 let stageDelivery, deliveryPollUntil = 0, stageImporting = null;
 let runNetwork, probeRequest, networkViewEpoch = 0;
-let activeClock, stageReference, draftOptions, runOptions, stageRequest = 0, stageLoading = false, pickerBusy = false, projectLoading = false;
+let stageReference, draftOptions, runOptions, stageRequest = 0, stageLoading = false, pickerBusy = false, projectLoading = false;
 let removePath, unsavedStorage = false;
 const networkNames = {default: "统一请求联网", inherit: "历史：继承 Codex", online: "历史：允许联网", offline: "历史：离线"};
 const networkStatuses = {native_policy_conflict: "原生强制策略、权限配置或角色沙箱冲突",
@@ -35,23 +39,23 @@ const networkStatuses = {native_policy_conflict: "原生强制策略、权限配
     connection: "连接失败，限制层未知", dns: "DNS 失败", tls: "TLS 失败", proxy: "代理失败",
     proxy_resolution: "代理名称解析失败", invalid_or_non_public_target: "拒绝非公开或无效地址",
     redirect_or_fallback_limit: "重定向或回退次数超限", protocol: "协议错误"};
-const viewScroll = {discussion: 0, work: 0};
+const viewScroll = {};
 const discussionScroll = new Map();
 const scrollKey = () => (project?.path || "") + ":" + (discussionId || "");
-
-function discussionEnd() {
-    return $("discussion-end").getBoundingClientRect().top;
-}
+const bodyScroller = $("page-layout"), discussionScroller = $("discussion-scroll");
+const viewNames = {overview:"项目总览", discussion:"项目讨论", plan:"计划与开发", work:"开发工作台",
+    insights:"资源用量", storage:"存储管理", diagnostics:"系统诊断"};
 
 function nearDiscussionEnd() {
-    return view === "discussion" && discussionEnd() <= innerHeight - $("discussion-composer").offsetHeight + 75;
+    return view === "discussion" &&
+        discussionScroller.scrollHeight - discussionScroller.scrollTop - discussionScroller.clientHeight <= 75;
 }
 
 function followDiscussionEnd() {
-    const y = window.scrollY, id = streamEpoch;
+    const y = discussionScroller.scrollTop, id = streamEpoch;
     requestAnimationFrame(() => {
-        if (view !== "discussion" || id !== streamEpoch || Math.abs(window.scrollY - y) > 15) return;
-        window.scrollTo(0, Math.max(0, window.scrollY + discussionEnd() + $("discussion-composer").offsetHeight + 18 - innerHeight));
+        if (view !== "discussion" || id !== streamEpoch || Math.abs(discussionScroller.scrollTop - y) > 15) return;
+        discussionScroller.scrollTop = discussionScroller.scrollHeight;
         showJump();
     });
 }
@@ -60,29 +64,33 @@ function showJump() {
     $("jump-discussion").hidden = view !== "discussion" || !discussion?.messages.length || nearDiscussionEnd();
 }
 
-new ResizeObserver(() => document.documentElement.style.setProperty("--workbench-head-height", $("workbench-head").offsetHeight + "px"))
-    .observe($("workbench-head"));
-window.addEventListener("scroll", showJump, {passive: true});
+discussionScroller.addEventListener("scroll", showJump, {passive: true});
 $("jump-discussion").onclick = followDiscussionEnd;
 
 function showView(next) {
-    if (next !== view) viewScroll[view] = window.scrollY;
+    if (!Object.hasOwn(viewNames,next)) return;
+    if (view === "work" && next !== view) Monitor.setVisible(false);
+    if (next !== view) viewScroll[view] = bodyScroller.scrollTop;
     view = next;
     $("page-layout").dataset.view = view;
     document.querySelector(".discussion").hidden = view !== "discussion";
     $("plan-stack").hidden = view !== "plan";
     document.querySelector(".execution").hidden = view !== "work";
-    document.querySelector(".configuration").hidden = !["plan", "work"].includes(view);
+    $("overview").hidden = view !== "overview";
+    $("insights").hidden = view !== "insights";
     $("diagnostics").hidden = view !== "diagnostics";
-    for (const name of ["discussion", "plan", "work", "diagnostics"]) {
+    $("storage").hidden = view !== "storage";
+    for (const name of Object.keys(viewNames)) {
         $("view-" + name).setAttribute("aria-pressed", String(view === name));
     }
-    $("page-heading").textContent = {discussion: "项目讨论", plan: "计划与开发", work: "开发工作台",
-        diagnostics: "系统诊断"}[view];
+    $("page-heading").textContent = viewNames[view];
     if (options) showSettings();
     if (view === "plan" && !draftOptions && !stageLoading) void prepareStage();
     if (view === "diagnostics") Diagnostics.open();
-    window.scrollTo(0, viewScroll[view] || 0);
+    if (view === "storage") Storage.open();
+    if (view === "overview" || view === "insights") Insights.open(view);
+    bodyScroller.scrollTop = viewScroll[view] || 0;
+    if (view === "work") Monitor.setVisible(true);
     sessionStorage.setItem("aidw-view", view);
 }
 
@@ -96,19 +104,21 @@ function showRuntime(notifications = runtime?.notifications) {
     ].filter(Boolean).join("\n");
 }
 
-const estimatedTime = () => serverClock ? serverClock.time + (performance.now() - serverClock.when) / 1000 : Date.now() / 1000;
-
 function paintClocks() {
-    const times = Timeline.clock(run, offline ? offlineTime : estimatedTime());
-    const live = activeClock?.live && Timeline.running(run) && !offline;
-    const elapsed = Number.isFinite(activeClock?.seconds) ?
-        Math.floor(activeClock.seconds + (live ? Math.min(2, (performance.now() - activeClock.when) / 1000) : 0)) : null;
-    $("total-time").textContent = elapsed === null ? "未知" : (activeClock.partial ? "≥ " : "") + Timeline.timeLabel(elapsed);
-    $("clock-scope").textContent = activeClock?.partial ? "已确认下界，部分历史区间未知" : "含调度与结算，排除暂停";
-    $("total-time").title = times.total == null ? "" : "自然历时（含暂停） " + Timeline.timeLabel(times.total);
-    $("agent-time").textContent = Timeline.timeLabel(times.current);
+    const times = Timeline.monitorClock(run,clockSample,performance.now(),offlineAt);
+    const label = ({seconds,partial}) => seconds === null ? "未知" : (partial ? "≥ " : "") + Timeline.timeLabel(seconds);
+    const setText = (node,text) => { if (node && node.textContent !== text) node.textContent = text; };
+    setText($("total-time"),label(times.total));
+    setText($("clock-scope"),offline ? "连接暂断" : times.total.partial ? "已确认下界" : "");
+    $("total-time").title = "排除暂停和中断等待";
+    setText($("step-time"),times.step.id ? label(times.step) : "—");
+    setText($("step-clock-title"),times.step.id || "");
+    $("step-time").title = times.step.id ? times.step.title+" · 已确认区间 "+times.step.known+"/"+times.step.expected : "";
+    const agent = times.agent.active ? label(times.agent) : "—";
+    setText($("agent-time"),agent);
+    $("agent-time").title = clockSample?.held ? "时间基准异常，等待可信读回" : "";
     const node = document.querySelector("[data-active-clock]");
-    if (node) node.textContent = Timeline.timeLabel(times.current);
+    setText(node,agent);
 }
 
 async function api(path, data) {
@@ -125,9 +135,46 @@ async function api(path, data) {
     return body;
 }
 
+function showNotice(channel, message, kind) {
+    const target = notices[channel];
+    clearTimeout(target.timer);
+    target.entry.hidden = !message;
+    target.entry.dataset.kind = kind || "";
+    if (target.message.textContent !== message) target.message.textContent = message;
+    $("notice").hidden = Object.values(notices).every(item=>item.entry.hidden);
+    if (message && kind === "success") target.timer = setTimeout(()=>showNotice(channel,""),4600);
+}
+
 function notice(message, warning = false) {
-    $("notice").textContent = message;
-    $("notice").classList.toggle("warn", warning);
+    showNotice("operation",message,warning ? "error" : "success");
+}
+
+function closeNotice(channel) {
+    const focused = notices[channel].entry.contains(document.activeElement);
+    showNotice(channel,"");
+    if (focused) bodyScroller.focus({preventScroll:true});
+}
+
+$("dismiss-operation").onclick = () => closeNotice("operation");
+$("dismiss-connection").onclick = () => closeNotice("connection");
+$("notice-diagnostics").onclick = () => {showView("diagnostics"); bodyScroller.focus({preventScroll:true});};
+
+function clearConnection() {
+    offline = false;
+    offlineAt = null;
+    $("run-connection").textContent = "";
+    showNotice("connection","");
+}
+
+function connectionFailed() {
+    if (!offline) {
+        offlineAt = performance.now();
+        offline = true;
+        paintClocks();
+        showNotice("connection","暂时无法读取运行状态，正在自动重连。仍显示上次读回的工作进度。","connection");
+    }
+    $("run-connection").textContent = "连接暂断 · 上次读回";
+    for (const id of ["stop","pause","resume"]) $(id).disabled = true;
 }
 
 function blocks(row) {
@@ -269,6 +316,7 @@ function showRoles() {
         const row = roleRow(role);
         const field = make("fieldset"), grid = make("div");
         field.className = "role";
+        field.dataset.role = role;
         grid.className = "role-grid";
         field.append(make("legend", role === "Discussion" ? "Discussion Agent" : role));
         const hint = make("small");
@@ -453,7 +501,8 @@ function showProjects() {
 function showHistory() {
     const list = $("history");
     list.replaceChildren();
-    for (const item of project?.runs || []) {
+    const filter = $("history-search").value.trim().toLowerCase();
+    for (const item of (project?.runs || []).filter(row => (row.task + " " + row.id).toLowerCase().includes(filter))) {
         const button = make("button", item.task);
         button.className = item.id === activeId ? "active" : "";
         button.title = `${item.task} · ${states[item.status] || item.status}`;
@@ -693,7 +742,7 @@ function showDiscussion() {
     $("discussion-knowledge").hidden = !knowledge?.pending;
     $("discussion-knowledge-status").textContent = knowledge?.pending ?
         `${knowledge.pending} 项讨论知识待补存。${knowledge.last_error ? " " + knowledge.last_error : ""}` : "";
-    const messages = $("messages");
+    const messages = $("messages"), oldTop = discussionScroller.scrollTop;
     const wasNearEnd = nearDiscussionEnd();
     messages.replaceChildren();
     for (const row of discussion?.messages || []) {
@@ -719,10 +768,17 @@ function showDiscussion() {
     }
     if (!messages.childElementCount) messages.append(make("p", project ? "从一个需求、方案或进度问题开始。" : "接入工程后开始讨论。"));
     else if (wasNearEnd) followDiscussionEnd();
+    else discussionScroller.scrollTop = oldTop;
     showJump();
     const list = $("discussions");
+    showDiscussionHistory(list);
+    discussionControls();
+}
+
+function showDiscussionHistory(list = $("discussions")) {
     list.replaceChildren();
-    for (const row of project?.discussions || []) {
+    const filter = $("history-search").value.trim().toLowerCase();
+    for (const row of (project?.discussions || []).filter(item => item.title.toLowerCase().includes(filter))) {
         const button = make("button", row.title);
         button.className = row.id === discussionId ? "active" : "";
         button.title = row.title;
@@ -730,7 +786,6 @@ function showDiscussion() {
         list.append(button);
     }
     if (!list.childElementCount) list.append(make("small", "暂无讨论"));
-    discussionControls();
 }
 
 function adoptDiscussion(state, {documents = false, boundRun = null} = {}) {
@@ -760,7 +815,7 @@ function adoptDiscussion(state, {documents = false, boundRun = null} = {}) {
 
 async function openDiscussion(id) {
     const path = project.path, boundRun = run?.id;
-    if (discussionId && discussionId !== id && view === "discussion") discussionScroll.set(scrollKey(), window.scrollY);
+    if (discussionId && discussionId !== id && view === "discussion") discussionScroll.set(scrollKey(), discussionScroller.scrollTop);
     const token = ++streamEpoch;
     discussionBusy = false;
     showStream(null);
@@ -774,7 +829,7 @@ async function openDiscussion(id) {
         adoptDiscussion(data, {documents: true, boundRun});
         if (view === "discussion" && discussionScroll.has(scrollKey())) {
             const saved = discussionScroll.get(scrollKey());
-            requestAnimationFrame(() => { if (token === streamEpoch) window.scrollTo(0, saved); });
+            requestAnimationFrame(() => { if (token === streamEpoch) discussionScroller.scrollTop = saved; });
         }
         const failure = data.calls.at(-1);
         $("discussion-note").textContent = failure?.status === "failed" ? failure.error : "";
@@ -887,7 +942,7 @@ async function followDiscussion(path, id, request, token, submitted = null) {
                 $("discussion-note").textContent = receipt?.status === "completed" ?
                     ({message: "", plan: "PLAN.md 已生成。", update: "PLAN_UPDATE.md 已生成，待你应用。", continuation: "讨论接续状态已更新。"})[kind] :
                     state.error || "讨论未完成，原件已保留。";
-                if ($("usage").open) void refreshUsage();
+                if (view === "insights") Insights.open(view);
                 break;
             }
         } catch (error) {
@@ -929,7 +984,7 @@ function showDocument(mode, {saveMode = true} = {}) {
     if (saveMode && project) remember(draftKey("mode"), mode);
     $("task").placeholder = {direct: "描述要开发的目标或问题…", plan: "从项目讨论生成、导入或编辑 PLAN.md…",
         update: "记录对当前开发计划的变更…"}[mode];
-    renderMarkdown($("preview-body"), drafts[mode]);
+    Editor.render(true);
     startButton();
 }
 
@@ -998,6 +1053,10 @@ async function selectProject(path, register = false) {
     showNetwork();
     if (!path) return;
     const selection = ++projectVersion;
+    const priorRun = activeId;
+    ++runEpoch;
+    clearTimeout(pollTimer);
+    clearConnection();
     projectLoading = true;
     startButton();
     ++catalogVersion;
@@ -1041,7 +1100,11 @@ async function selectProject(path, register = false) {
             } else showDocument(savedMode === "direct" ? "direct" : "plan");
             if (!draftOptions && !stageLoading) void prepareStage();
         }
-        if ($("usage").open) void refreshUsage();
+        if (view === "overview" || view === "insights") Insights.open(view);
+    } catch (error) {
+        if (selection !== projectVersion) return;
+        if (priorRun && priorRun === activeId) void poll(priorRun);
+        throw error;
     } finally {
         if (selection === projectVersion) {
             projectLoading = false;
@@ -1052,24 +1115,28 @@ async function selectProject(path, register = false) {
 }
 
 function reset() {
+    runEpoch++;
     clearTimeout(pollTimer);
+    clearConnection();
     activeId = run = null;
     stageDelivery = null;
     runNetwork = null;
     drafts.update = "";
     $("isolated").disabled = false;
     $("isolated").checked = false;
-    runOptions = activeClock = null;
+    runOptions = clockSample = null;
+    Monitor.setScope(null);
     showDocument("direct", {saveMode: false});
     render([], true);
     showHistory();
 }
 
 function openRun(id) {
+    runEpoch++;
     clearTimeout(pollTimer);
+    clearConnection();
     activeId = id;
     run = null;
-    runUsage = null;
     stageDelivery = null;
     runNetwork = null;
     deliveryPollUntil = 0;
@@ -1078,12 +1145,14 @@ function openRun(id) {
     drafts.update = "";
     updateForRun = updateRequest = null;
     if (documentMode === "update") showDocument("plan", {saveMode: false});
-    runOptions = activeClock = null;
+    runOptions = clockSample = null;
+    Monitor.setScope(id);
     if (view === "work") showSettings();
     render([], true);
     renderStageDelivery();
     showHistory();
     void poll(id, true);
+    if (view === "insights") Insights.open(view);
 }
 
 async function readKnowledge(scope = null) {
@@ -1101,6 +1170,130 @@ async function readKnowledge(scope = null) {
         if (serial === knowledgeRequest) $("knowledge-error").textContent = error.message;
     }
 }
+
+let skillRun = null, skillRequest = 0;
+const skillStatuses = {
+    draft: "草案", verified: "已验证", stale: "待复验", disabled: "已停用",
+    trial: "可试验", inapplicable: "当前工程不适用", conflict: "同名工程技能优先",
+};
+
+function skillParams() {
+    const params = new URLSearchParams({path: project.path});
+    if (skillRun) params.set("id", skillRun);
+    return params;
+}
+
+async function readSkills() {
+    if (!project) return;
+    const serial = ++skillRequest, params = skillParams();
+    const current = () => $("skills-dialog").open && serial === skillRequest && project?.path === params.get("path");
+    const list = $("skill-list");
+    list.replaceChildren();
+    $("skill-message").textContent = "正在读取…";
+    $("skill-resync").disabled = !skillRun || run?.status === "RUNNING" || !!run?.pending;
+    try {
+        const response = await api("skills?" + params);
+        if (!current()) return;
+        $("skill-scope").textContent = (response.scope === "isolated" ? "独立副本 · " : "工程 · ") +
+            response.workspace + " · 按需读取。当前目录之外的原生技能由 Codex 管理。";
+        $("skill-message").textContent = response.omitted ? "还有 " + response.omitted + " 项未显示。" :
+            response.skills.length ? "" : "此作用域暂无技能。实际工种有可复用方法时可在原回合提出。";
+        for (const row of response.skills) {
+            const entry = document.createElement("details");
+            entry.dataset.status = row.status;
+            entry.dataset.search = (row.name + " " + row.description + " " + row.stack).toLowerCase();
+            const label = document.createElement("summary");
+            const description = document.createElement("p");
+            label.textContent = row.name + " · " + (row.scope === "general" ? "通用" : "工程") + " · " +
+                (skillStatuses[row.status] || row.status) + (row.selected ? "" : " · 未选用");
+            description.textContent = row.description + " · " + row.stack + " · " + row.revision;
+            entry.append(label, description);
+            let loaded = false;
+            entry.addEventListener("toggle", async () => {
+                if (!entry.open || loaded || !current()) return;
+                loaded = true;
+                try {
+                    const query = new URLSearchParams(params);
+                    query.set("skill", row.id);
+                    const detail = await api("skills?" + query);
+                    if (!current()) return;
+                    const info = document.createElement("p");
+                    info.textContent = "前置文件 " + row.requires.join("、") + " · " + (detail.reason || "按需查看原件") +
+                        " · 最近验证 " + (detail.last_verified?.at ? new Date(detail.last_verified.at * 1000).toLocaleString() : "未知") +
+                        " · 最近执行 " + (detail.last_use?.status || "未知");
+                    const material = document.createElement("pre");
+                    material.textContent = detail.markdown + "\n脚本\n" + detail.script + "\n断言 " + detail.artifact + " 包含 " + detail.expect;
+                    const provenance = document.createElement("pre");
+                    provenance.textContent = JSON.stringify({source: row.source, revisions: detail.revisions,
+                        evidence: detail.evidence}, null, 2);
+                    const controls = document.createElement("div");
+                    controls.className = "document-controls";
+                    entry.append(info, material, provenance, controls);
+                    function action(label, value, body) {
+                        const button = document.createElement("button");
+                        button.type = "button";
+                        button.textContent = label;
+                        button.onclick = async () => {
+                            if (!current()) return;
+                            button.disabled = true;
+                            try {
+                                await api("skills", {path: params.get("path"), id: params.get("id"),
+                                    skill: row.id, etag: row.etag, action: value, body: body?.value});
+                                if (current()) await readSkills();
+                            } catch (error) {
+                                if (current()) $("skill-message").textContent = error.message;
+                            } finally {
+                                button.disabled = false;
+                            }
+                        };
+                        controls.append(button);
+                    }
+                    if (row.scope === "project") {
+                        const body = document.createElement("textarea");
+                        body.rows = 4;
+                        body.maxLength = 8000;
+                        body.setAttribute("aria-label", "编辑技能说明");
+                        body.value = detail.markdown.split("\n---\n\n").slice(1).join("\n---\n\n").trim();
+                        entry.append(body);
+                        action("保存为待验证修订", "update", body);
+                        if (row.status === "disabled") action("重新启用", "enable");
+                        else action("停用", "disable");
+                        if (["draft", "stale"].includes(row.status)) action("选定复验", "retest");
+                        if (row.status === "verified" && response.scope !== "isolated") action("共享为通用候选", "share");
+                    } else if (row.selected) action("本工程停用", "disable");
+                    else if (["trial", "verified"].includes(row.status)) action("本工程选用", "enable");
+                } catch (error) {
+                    if (current()) $("skill-message").textContent = error.message;
+                    loaded = false;
+                }
+            });
+            list.append(entry);
+        }
+        filterSkills();
+    } catch (error) {
+        if (current()) $("skill-message").textContent = error.message;
+    }
+}
+
+$("open-skills").onclick = () => {
+    if (!project) return notice("请选择已登记的工程。", true);
+    skillRun = run?.id || null;
+    $("skills-dialog").showModal();
+    void readSkills();
+};
+$("close-skills").onclick = () => $("skills-dialog").close();
+$("skill-refresh").onclick = () => void readSkills();
+$("skill-project").onclick = () => { skillRun = null; void readSkills(); };
+$("skill-run").onclick = () => { skillRun = run?.id || null; void readSkills(); };
+$("skill-resync").onclick = async () => {
+    if (!project || !skillRun) return;
+    try {
+        await api("skills", {path: project.path, id: skillRun, action: "resync"});
+        await readSkills();
+    } catch (error) {
+        $("skill-message").textContent = error.message;
+    }
+};
 
 function renderKnowledge(data) {
     knowledge = data;
@@ -1172,36 +1365,6 @@ async function writeKnowledge(args) {
     }
 }
 
-function compactUsage(value) {
-    const diagnostic = [value?.unconfirmed ? `未确认调用 ${value.unconfirmed}` : "",
-        value?.not_dispatched ? `未派发 ${value.not_dispatched}` : ""].filter(Boolean);
-    if (!value?.calls) return ["暂无已观察调用", ...diagnostic].join(" · ");
-    const units = {input_tokens: "输入", cached_input_tokens: "缓存", uncached_input_tokens: "非缓存", output_tokens: "输出", prompt_bytes: "输入字节"};
-    const chunks = Object.entries(units).map(([key, label]) => {
-        const total = value.totals[key], count = value.coverage[key];
-        return `${label} ${total == null ? "未知" : total.toLocaleString()}${count < value.calls ? `（${count}/${value.calls}）` : ""}`;
-    });
-    return [`${value.calls} 次`, ...chunks, ...diagnostic].join(" · ");
-}
-
-async function refreshUsage() {
-    const path = project?.path;
-    if (!path) return;
-    try {
-        const result = await api("usage?path=" + encodeURIComponent(path));
-        if (path !== project?.path) return;
-        const rows = [["后台", result.backend], ["前台", result.discussion]];
-        const list = $("usage-data");
-        list.replaceChildren(make("p", "输入 Token 已含缓存。括号显示该字段的采样覆盖。"));
-        for (const [label, group] of rows) {
-            list.append(make("p", label + " · " + compactUsage(group)));
-            for (const [role, stats] of Object.entries(group.roles)) list.append(make("p", role + " · " + compactUsage(stats)));
-        }
-    } catch (error) {
-        if (path === project?.path) $("usage-data").textContent = error.message;
-    }
-}
-
 function details(title, content, open = false) {
     const entry = make("details");
     entry.open = open;
@@ -1232,138 +1395,26 @@ function recordText(row) {
     ].filter(Boolean).join("\n\n");
 }
 
-function flowNode(node, state, opened) {
-    const {record, recovered, active} = node;
-    const [role, label] = Timeline.roles[record.stage] || ["工种未记录", record.stage || "历史记录"];
-    const [status, tone] = Timeline.badge(node, state);
-    const key = [state.id, record.turn, record.stage, record.outcome === "plan_update" ? "update" + record.revision : "turn"].join(":");
-    const entry = details("", recordText(record), opened.has(key));
-    entry.className = "flow-node tone-" + tone;
-    entry.dataset.key = key;
-    const summary = entry.firstElementChild;
-    const step = state.progress?.steps.find(item => item.id === record.step_id);
-    const scope = step?.title || record.step_id || (state.progress ? "总体" : "");
-    const heading = make("span", (record.outcome === "plan_update" ? "计划更新" : label + " · " + role) +
-        (scope ? " · " + scope : "") + (record.repair ? " · 返修 " + record.repair : ""));
-    heading.className = "node-role";
-    const outcome = make("span", status + (recovered ? " · 已恢复回执" : ""));
-    outcome.className = "node-status";
-    const seconds = make("time", Timeline.timeLabel(Timeline.fixedTime(record)));
-    if (active) seconds.dataset.activeClock = "";
-    if (!active && Timeline.fixedTime(record) === null) seconds.title = "此记录未保存可核验的起止时刻";
-    summary.append(heading, outcome, seconds);
-    if (Number.isInteger(record.turn)) summary.append(make("small", "#" + record.turn));
-    if (recovered) entry.append(make("p", recordText(recovered)));
-    return entry;
-}
-
-function renderFlow(state) {
-    const result = $("results");
-    const opened = new Set(Array.from(result.querySelectorAll("details[open]"), item => item.dataset.key));
-    const scroll = result.querySelector(".flow-stack")?.scrollTop || 0;
-    function documentEntry(key, title, content) {
-        const entry = details(title, content, opened.has(key));
-        entry.dataset.key = key;
-        return entry;
-    }
-    const stack = make("div");
-    stack.className = "flow-stack";
-    stack.tabIndex = 0;
-    stack.setAttribute("aria-label", "工种实际历史");
-    for (const row of Timeline.project(state)) {
-        const container = make("div");
-        if (row.kind === "lane") {
-            container.className = "flow-lane";
-            const caption = make("strong", row.caption);
-            caption.className = "lane-caption";
-            container.append(caption);
-            for (const [stage, label] of [["develop", "开发"], ["review", "审查"], ["test", "测试"]]) {
-                const node = row.nodes.find(item => item.record.stage === stage);
-                const slot = make("div");
-                slot.className = "flow-slot";
-                if (node) slot.append(flowNode(node, state, opened));
-                else slot.append(make("span", label + " —"));
-                container.append(slot);
-            }
-        } else if (row.kind === "recovery") {
-            container.className = "flow-event recovery";
-            const record = row.record;
-            const label = "恢复原回合 #" + (record.source_turn ?? record.turn);
-            container.append(documentEntry(state.id + ":restored:" + record.turn, label, recordText(record)));
-        } else {
-            container.className = "flow-event";
-            if (row.node.record.stage === "accept") container.classList.add("planner-return");
-            container.append(flowNode(row.node, state, opened));
-        }
-        stack.append(container);
-    }
-    if (!stack.childElementCount) stack.append(make("p", "暂无实际工种回合。"));
-    result.replaceChildren(stack, documentEntry(state.id + ":task", state.plan_document || "原始任务", state.task),
-        ...changes.map(row => documentEntry(state.id + ":plan:" + row.number, "计划更新 " + row.number,
-            row.number <= (state.plan_revision || 0) ? "已交接" : "等待检查点")));
-    stack.scrollTop = scroll;
-}
-
-function renderSteps(state) {
-    const output = $("step-progress"), progress = state.progress;
-    output.hidden = !progress;
-    if (!progress) return;
-    const opened = new Set(Array.from(output.querySelectorAll("details[open]"), box => box.dataset.step));
-    const passed = progress.steps.filter(step => step.status === "passed").length;
-    const current = progress.steps.find(step => step.id === progress.current);
-    const summary = make("p", progress.steps.length ?
-        "已通过 " + passed + " / 当前已列 " + progress.steps.length + " 步 · 修订 " + progress.revision +
-        (current ? " · 当前 " + current.title : "") : "等待 Planner 形成实际步骤。");
-    summary.className = "step-summary";
-    const list = make("ol");
-    list.className = "step-list";
-    for (const step of progress.steps) {
-        const item = make("li"), active = step.id === progress.current && step.status !== "passed";
-        item.dataset.state = step.status === "passed" ? "passed" : active ? "current" : "pending";
-        const perRole = Timeline.stepTimes(state, step.id);
-        const disposition = step.status === "passed" ? "已通过" : active ? "当前" : "待做";
-        const basis = step.status === "passed" ? step.accepted?.evidence : "";
-        const reports = state.history.filter(row => row.step_id === step.id && row.result?.summary);
-        const entry = details(step.title + " · " + disposition, [
-            step.goal, "验收 " + step.acceptance, "来源 " + step.source,
-            step.depends_on.length ? "依赖 " + step.depends_on.map(id => progress.steps.find(row => row.id === id)?.title || id).join("、") : "",
-            basis, Object.entries(perRole).map(([role, record]) => role + " " + Timeline.timeLabel(record.seconds) +
-                " · " + record.count + " 次").join("；"),
-        ].filter(Boolean).join("\n"), opened.has(step.id));
-        entry.dataset.step = step.id;
-        if (reports.length) {
-            const summaries = reports.map(row => "#" + row.turn + " " + (Timeline.roles[row.stage]?.[0] || row.stage) +
-                " · " + row.result.summary);
-            entry.append(details("本步骤报告", summaries.join("\n\n"), false));
-        }
-        item.append(entry);
-        list.append(item);
-    }
-    const unresolved = progress.issues.filter(row => !row.closed_by);
-    output.replaceChildren(make("h3", progress.goal || "总体计划"), summary, list);
-    if (unresolved.length) output.append(make("p", "待处置回合 " + unresolved.map(row => "#" + row.turn).join("、")));
-}
-
 function render(activity, first = false) {
     const state = run, status = state?.status;
     const active = Timeline.running(state);
     const role = Timeline.roles[(active && state.pending?.stage) || state?.stage]?.[0];
-    const statusText = offline ? "连接暂断" : state?.recoverable_checkpoint ? "待接续" :
+    const statusText = state?.recoverable_checkpoint ? "待接续" :
         activeId && !state ? "正在登记" : states[status] || status || "未启动";
     $("run-status").textContent = statusText;
-    $("run-status").className = "badge " + (status === "COMPLETED" ? "good" : status === "PAUSED" || offline ? "warn" : "");
+    $("run-status").className = "badge " + (status === "COMPLETED" ? "good" : status === "PAUSED" ? "warn" : "");
     $("shared-run").textContent = statusText + (status !== "COMPLETED" && role ? " · " + role + (state.pending && active ? " #" + state.pending.turn : " 待开始") : "");
     $("run-body").hidden = !state;
     $("run-empty").hidden = !!state;
     $("isolated").disabled = !!unresolvedRun();
     $("edit-run-settings").hidden = status !== "PAUSED" && !state?.recoverable_checkpoint;
     $("edit-run-settings").textContent = runOptions ? "退出本 Run 参数编辑" : "编辑本 Run 参数";
-    $("resume").disabled = changing || (status !== "PAUSED" && !state?.recoverable_checkpoint);
+    $("resume").disabled = offline || changing || (status !== "PAUSED" && !state?.recoverable_checkpoint);
     const scopedRun = view === "diagnostics" ? Diagnostics.selectedRun() || activeId : activeId;
     $("network-scope").options[1].disabled = !scopedRun;
     if (!scopedRun) $("network-scope").value = "project";
     $("network-check").disabled = !!probeRequest || !project;
-    $("stop").disabled = changing || !active;
+    $("stop").disabled = offline || changing || !active;
     $("pause").disabled = $("stop").disabled || !!state?.pause_requested;
     startButton();
     if (!state) return;
@@ -1379,22 +1430,22 @@ function render(activity, first = false) {
     ].filter(Boolean).join(" · ");
     if (unresolvedRun()) $("isolated").title = "未结运行使用原工作区。";
     else $("isolated").removeAttribute("title");
-    $("run-task").textContent = state.task.split("\n")[0].slice(0, 160) || "运行 " + state.id;
+    $("run-task").textContent = state.task.split("\n")[0].replace(/^#+\s+/,"").slice(0, 160) || "运行 " + state.id;
     $("run-task").title = state.id;
     $("agent-role").textContent = active && state.pending ? role + " · #" + state.pending.turn :
         state.recoverable_checkpoint ? "上次执行待接续" : status === "COMPLETED" ? "无在途 Agent" :
             (role ? role + " · " : "") + (status === "PAUSED" ? "待继续" : "待开始");
-    $("run-metrics").textContent = "回合 " + state.turns + "/" + state.options.turns +
-        " · 返修 " + state.repairs + "/" + state.options.repairs + " · " + state.id.slice(0, 8);
-    if (runUsage?.calls) $("run-metrics").append(make("p", compactUsage(runUsage)));
+    $("run-identity").textContent = "Run " + state.id.slice(0,8);
+    $("run-identity").title = state.id;
+    $("run-full-id").textContent = "Run " + state.id + (state.plan_document ? " · " + state.plan_document : "");
+    $("run-metrics").textContent = "回合 " + state.turns + "/" + state.options.turns + " · 返修 " + state.repairs + "/" + state.options.repairs;
     const waiting = changes.length - (state.plan_revision || 0);
     $("run-note").textContent = [state.recoverable_checkpoint ? "可从上次检查点继续。" : state.note,
         state.pause_requested ? "当前工种结束后暂停。" : "", waiting > 0 ? waiting + " 项计划更新等待检查点。" : ""].filter(Boolean).join(" ");
     const signature = JSON.stringify([state.id, state.status, state.results, state.progress, state.history, state.pending, active, changes]);
     if (signature !== lastResults || first) {
         lastResults = signature;
-        renderSteps(state);
-        renderFlow(state);
+        Flow.render(state);
     }
     paintClocks();
     const logSignature = JSON.stringify([state.id, activity]);
@@ -1417,54 +1468,53 @@ function render(activity, first = false) {
 
 async function poll(id, first = false) {
     if (id !== activeId) return;
+    const epoch = runEpoch;
+    const current = () => id===activeId && epoch===runEpoch;
+    let data;
     try {
-        const data = await api("run?id=" + encodeURIComponent(id));
-        if (id !== activeId) return;
-        const previous = run?.status;
-        run = data.run || null;
-        runUsage = data.usage;
-        stageDelivery = data.stage_delivery;
-        runNetwork = data.network;
-        activeClock = data.active_time ? {...data.active_time, when: performance.now()} : null;
-        if (project && run?.status) {
-            const record = project.runs.find(row => row.id === id);
-            if (record) record.status = run.status;
+        data = await api("run?id=" + encodeURIComponent(id));
+    } catch {
+        if (current()) {
+            connectionFailed();
+            pollTimer = setTimeout(() => void poll(id,first),2500);
         }
-        if (first && documentMode === "update" && run && run.status !== "COMPLETED" && updateForRun !== id) {
-            void openUpdate();
-        }
-        if (run?.status === "COMPLETED" && previous !== "COMPLETED") deliveryPollUntil = Date.now() + 15000;
-        offline = false;
-        if (Number.isFinite(data.server_time)) {
-            const anchored = clockRun === id && Timeline.running(run) && previous === "RUNNING" && serverClock ?
-                Math.max(data.server_time, Math.min(estimatedTime(), data.server_time + 1)) : data.server_time;
-            serverClock = {time: anchored, when: performance.now()};
-            clockRun = id;
-        }
-        showRuntime(data.notifications);
-        changes = data.plan_updates || [];
-        pending = !!data.queued;
-        render(data.activity || [], first && !!run);
-        renderStageDelivery();
-        if (data.queued || (run.status === "RUNNING" && !run.recoverable_checkpoint) ||
-            (stageDelivery?.status === "pending" && Date.now() < deliveryPollUntil)) {
-            pollTimer = setTimeout(() => void poll(id), 950);
-        } else if (!first && previous !== run.status && project) {
-            const selected = project.path;
+        return;
+    }
+    if (!current()) return;
+    const previous=run?.status;
+    if (offline) {
+        clearConnection();
+        showNotice("connection","连接已恢复，已读回本 Run 的最新状态。","success");
+    }
+    run = data.run || null;
+    stageDelivery = data.stage_delivery;
+    runNetwork = data.network;
+    clockSample = Timeline.observeClock(run,clockSample,data.server_time,data.active_time,performance.now());
+    if (project && run?.status) {
+        const record = project.runs.find(row => row.id === id);
+        if (record) record.status = run.status;
+    }
+    if (first && documentMode === "update" && run && run.status !== "COMPLETED" && updateForRun !== id) void openUpdate();
+    if (run?.status === "COMPLETED" && previous !== "COMPLETED") deliveryPollUntil = Date.now() + 15000;
+    showRuntime(data.notifications);
+    changes = data.plan_updates || [];
+    pending = !!data.queued;
+    render(data.activity || [], first && !!run);
+    renderStageDelivery();
+    if (data.queued || (run?.status === "RUNNING" && !run.recoverable_checkpoint) ||
+        (stageDelivery?.status === "pending" && Date.now() < deliveryPollUntil)) {
+        pollTimer = setTimeout(() => void poll(id),950);
+    } else if (!first && previous !== run?.status && project) {
+        const selected = project.path;
+        try {
             const refreshed = await api("project?path=" + encodeURIComponent(selected));
-            if (id === activeId && project?.path === selected) {
+            if (current() && project?.path === selected) {
                 project = refreshed;
                 showHistory();
                 renderStageContext();
             }
-        }
-    } catch (error) {
-        if (id === activeId) {
-            if (!offline) offlineTime = estimatedTime();
-            offline = true;
-            $("shared-run").textContent = $("run-status").textContent = "连接暂断 · 等待读回";
-            notice(error.message, true);
-            pollTimer = setTimeout(() => void poll(id), 2500);
+        } catch {
+            if (current()) notice("运行已读回，暂未刷新工程历史列表。重新选择当前工程可再次读取。",true);
         }
     }
 }
@@ -1740,6 +1790,7 @@ $("edit-run-settings").onclick = () => {
             model: runOptions.model, effort: "medium", enabled: true, timeout: null}]));
     }
     showSettings();
+    if (runOptions && !$("configuration").open) $("configuration").showModal();
     render([]);
 };
 $("refresh").onclick = refresh;
@@ -1766,7 +1817,6 @@ $("fact-form").onsubmit = event => {
 };
 $("retry-continuation").onclick = () => void askDiscussion("continuation");
 $("retry-discussion-knowledge").onclick = () => void retryDiscussionKnowledge();
-$("usage").ontoggle = () => { if ($("usage").open) void refreshUsage(); };
 $("message").oninput = discussionControls;
 $("choose-attachments").onclick = () => $("attachment-input").click();
 $("attachment-input").onchange = event => { addAttachments(Array.from(event.target.files)); event.target.value = ""; };
@@ -1803,13 +1853,18 @@ $("tab-update").onclick = () => void openUpdate();
 $("tab-direct").onclick = () => showDocument("direct");
 $("preceding-stage").onchange = () => void prepareStage($("preceding-stage").value, {reset: true});
 $("plan-attachments").onclick = () => void attachmentLibrary();
-$("editor-width").oninput = () => {
-    const value = Number($("editor-width").value);
-    $("plan-stack").style.setProperty("--editor-share", value + "fr");
-    $("plan-stack").style.setProperty("--preview-share", (100 - value) + "fr");
-};
 $("generate-plan").onclick = () => void askDiscussion(documentMode);
-$("save-plan").onclick = () => saveDocument().then(() => notice("已保存文档。")).catch(error => notice(error.message, true));
+$("save-plan").onclick = async () => {
+    const projectScope=projectVersion, discussionScope=discussionId, kind=documentMode, updateScope=activeId;
+    const current=()=>projectScope===projectVersion && kind===documentMode &&
+        (!discussionScope || discussionId===discussionScope) && (kind!=="update" || updateScope===activeId);
+    try {
+        await saveDocument();
+        if (current()) notice("已保存文档。");
+    } catch (error) {
+        if (current()) notice(error.message,true);
+    }
+};
 $("apply-update").onclick = () => void applyUpdate();
 $("import-plan").onclick = () => $("plan-file").click();
 $("import-stage").onclick = () => $("stage-file").click();
@@ -1856,7 +1911,7 @@ $("stage-file").onchange = async () => {
         }
         $("stage-import-note").textContent = `已保存计划草稿 · ${result.source.name} / ${result.source.plan} · 检查下方执行文本后启动。`;
         if (documentMode === "plan") {
-            $("document-preview").open = true;
+
             showView("plan");
             showDocument("plan");
             if (!draftOptions && !stageLoading) void prepareStage();
@@ -1896,14 +1951,37 @@ $("task").oninput = () => {
     drafts[documentMode] = $("task").value;
     remember(draftKey(documentMode), drafts[documentMode]);
     updateRequest = null;
-    renderMarkdown($("preview-body"), drafts[documentMode]);
+    Editor.render();
     startButton();
 };
 $("task-form").onsubmit = submit;
+$("view-overview").onclick = () => showView("overview");
+$("view-insights").onclick = () => showView("insights");
 $("view-discussion").onclick = () => showView("discussion");
 $("view-plan").onclick = () => showView("plan");
 $("view-work").onclick = () => showView("work");
 $("view-diagnostics").onclick = () => showView("diagnostics");
+$("view-storage").onclick = () => showView("storage");
+$("show-config").onclick = () => { if (options) showSettings(); $("configuration").showModal(); };
+$("close-config").onclick = () => $("configuration").close();
+$("config-insights").onclick = () => { $("configuration").close(); showView("insights"); };
+$("history-search").oninput = () => { showHistory(); showDiscussionHistory(); };
+function filterSkills() {
+    const query = $("skill-filter").value.trim().toLowerCase(), status = $("skill-status-filter").value;
+    for (const entry of $("skill-list").children)
+        entry.hidden = !!status && entry.dataset.status !== status || !(entry.dataset.search || "").includes(query);
+}
+$("skill-filter").oninput = filterSkills;
+$("skill-status-filter").onchange = filterSkills;
+function sidebar(open) {
+    document.body.classList.toggle("sidebar-collapsed", !open);
+    $("sidebar-toggle").setAttribute("aria-expanded", String(open));
+}
+$("sidebar-toggle").onclick = () => sidebar(document.body.classList.contains("sidebar-collapsed"));
+$("sidebar-close").onclick = () => { sidebar(false); $("sidebar-toggle").focus(); };
+const compactWorkbench = matchMedia("(max-width:720px)");
+if (compactWorkbench.matches) sidebar(false);
+compactWorkbench.addEventListener("change", event => sidebar(!event.matches));
 $("run-diagnostics").onclick = () => {
     $("diagnostic-scope").value = "run";
     $("diagnostic-run").dataset.selection = activeId;
@@ -1937,9 +2015,14 @@ $("exit").onclick = async () => {
 (async () => {
     try {
         const activeView = sessionStorage.getItem("aidw-view");
-        showView(["work", "plan", "diagnostics"].includes(activeView) ? activeView : "discussion");
+        showView(Object.hasOwn(viewNames,activeView) ? activeView : "overview");
         runtime = await api("info");
         showRuntime();
+        if (runtime.preview) {
+            const badge = make("span","隔离预览 · 合成数据");
+            badge.className = "badge";
+            $("runtime-version").before(badge);
+        }
         setInterval(paintClocks, 1000);
         settings = await api("settings");
         options = settings.options;

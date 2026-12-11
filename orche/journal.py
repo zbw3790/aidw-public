@@ -55,6 +55,15 @@ class Journal:
         self.clocks = {}
         self.events = Telemetry(self.root)
 
+    @property
+    def workspaces(self):
+        from .workspaces import WorkspaceManager
+
+        manager = getattr(self, "_workspaces", None)
+        if manager is None:
+            manager = self._workspaces = WorkspaceManager(self)
+        return manager
+
     def location(self, ident):
         if not isinstance(ident, str) or not re.fullmatch(r"[a-f0-9]{32}", ident):
             raise RunError("运行编号无效。")
@@ -70,17 +79,29 @@ class Journal:
     def new(self, project, task, options, isolated, ident=None, *, plan=False, adaptive=False, metadata=None):
         ident = ident or uuid4().hex
         folder = self.location(ident)
-        folder.mkdir(parents=True)
         target = project
-        if isolated:
+        binding = self.workspaces.binding(project)
+        if folder.exists():
+            raise RunError("该编号的运行目录已存在。")
+        resource = None
+        inputs = None
+        if isolated and binding:
+            resource, target, inputs = self.workspaces.project_copy(
+                {"id": ident, "project": str(project), "workspace": str(project), "work_binding": binding}, project)
+        elif isolated:
             target = folder / "workspace"
             shutil.copytree(project, target, ignore=ignore_git)
+        folder.mkdir(parents=True, exist_ok=isolated and not binding)
         state = {"format": 1, "id": ident, "project": str(project), "workspace": str(target),
                  "isolated": isolated, "task": task, "options": options, "status": "PAUSED", "stage": "plan",
                  "turns": 0, "repairs": 0, "failures": 0, "note": "", "pending": None,
                  "results": {}, "history": [], "created_at": time(), "active_time": {"seconds": 0, "partial": False}}
         if metadata:
             state.update(metadata)
+        if binding:
+            state["work_binding"] = binding
+        if resource:
+            state.update(workspace_resource=resource, workspace_inputs=inputs)
         if adaptive:
             from .steps import fresh
             state.update(format=2, progress=fresh())

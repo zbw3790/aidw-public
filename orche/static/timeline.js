@@ -7,9 +7,12 @@ const Timeline = (() => {
     };
     const rank = {develop: 0, review: 1, test: 2};
     const verdict = {pass: "通过", changes: "需返修", blocked: "受阻", retest: "替代测试", rereview: "再审查"};
-    const duration = (start, end) => Number.isFinite(start) && Number.isFinite(end) ? Math.max(0, Math.floor(end - start)) : null;
+    const span = (start, end) => Number.isFinite(start) && start >= 0 && Number.isFinite(end) && end >= start ? end-start : null;
+    const duration = (start,end) => Number.isFinite(start) && Number.isFinite(end) ?
+        Math.max(0,Math.floor(end-start)) : null;
     function timeLabel(value) {
         if (value == null) return "—";
+        value=Math.floor(value);
         const h = Math.floor(value / 3600), m = Math.floor(value / 60) % 60, s = value % 60;
         return h ? `${h}h ${String(m).padStart(2, "0")}m ${String(s).padStart(2, "0")}s` : m ? `${m}m ${String(s).padStart(2, "0")}s` : `${s}s`;
     }
@@ -22,9 +25,18 @@ const Timeline = (() => {
             current: active && state.pending ? duration(state.pending.started_at, now) : null};
     }
 
+    const lifecycleEnd = row => row.model?.lifecycle?.resources_released_at;
+    function settledSpan(row) {
+        if (row.outcome==="recovered") return span(row.started_at,lifecycleEnd(row));
+        if (!["completed","failed","interrupted"].includes(row.outcome)) return null;
+        if (["process_unknown","unknown_exit","unverified_exit","unverified_children"].includes(row.failure_kind) ||
+            row.exit_unverified===true || row.process_unknown===true)
+            return span(row.started_at,lifecycleEnd(row));
+        return span(row.started_at,row.finished_at ?? lifecycleEnd(row));
+    }
     function fixedTime(row) {
-        const released = row.model?.lifecycle?.resources_released_at;
-        return duration(row.started_at, row.outcome === "recovered" ? released : row.finished_at ?? released);
+        const elapsed=settledSpan(row);
+        return elapsed===null ? null : Math.floor(elapsed);
     }
 
     function project(state) {
@@ -115,24 +127,101 @@ const Timeline = (() => {
             [record.outcome === "completed" ? "已完成" : "状态未记录", "neutral"];
     }
 
-    function stepTimes(state, id) {
-        const turns = new Map();
+    const stepSamples = new WeakMap();
+    function executedSteps(state) {
+        if (stepSamples.has(state)) return stepSamples.get(state);
+        const turns=new Map(), steps=new Map();
         for (const row of state.history || []) {
-            if (row.step_id === id && row.outcome !== "plan_update") turns.set(row.source_turn ?? row.turn, row);
+            const turn=row.source_turn ?? row.turn;
+            if (row.outcome==="plan_update" || !roles[row.stage] || !Number.isInteger(turn) || turn<1) continue;
+            if (!turns.has(turn)) turns.set(turn,[]);
+            turns.get(turn).push(row);
         }
-        const result = {};
-        for (const row of turns.values()) {
-            const role = roles[row.stage]?.[0];
-            if (!role) continue;
-            const entry = result[role] ||= {count: 0, seconds: null};
-            entry.count++;
-            const elapsed = fixedTime(row);
-            if (elapsed !== null) entry.seconds = (entry.seconds ?? 0) + elapsed;
+        for (const [turn,rows] of turns) {
+            const original=rows.find(row=>row.outcome!=="recovered");
+            const claim=original || rows.find(row=>row.step_id);
+            if (!claim?.step_id) continue; // Planning without an assigned step stays unassigned.
+            const consistent=rows.every(row=>row.stage===claim.stage &&
+                (!row.step_id || row.step_id===claim.step_id) &&
+                (!Number.isFinite(row.started_at) || !Number.isFinite(claim.started_at) || row.started_at===claim.started_at));
+            let seconds=consistent && original ? settledSpan(original) : null;
+            if (consistent && seconds===null) {
+                for (const row of rows) {
+                    if (row.outcome!=="recovered") continue;
+                    seconds=span(original?.started_at ?? row.started_at,lifecycleEnd(row));
+                    if (seconds!==null) break;
+                }
+            }
+            if (!steps.has(claim.step_id)) steps.set(claim.step_id,[]);
+            steps.get(claim.step_id).push({turn,role:roles[claim.stage][0],seconds});
+        }
+        stepSamples.set(state,steps);
+        return steps;
+    }
+
+    function stepTimes(state, id) {
+        const result={};
+        for (const {role,seconds} of executedSteps(state).get(id) || []) {
+            const sample=result[role] ||= {count:0,seconds:null};
+            sample.count++;
+            if (seconds!==null) sample.seconds=(sample.seconds ?? 0)+seconds;
         }
         return result;
     }
 
-    return {roles, timeLabel, duration, clock, fixedTime, running, project, badge, verdict, stepTimes};
+    const maxClockLead=2;
+    const age=(now,then)=>Math.max(0,(now-then)/1000);
+    const pendingIdentity=state=> {
+        const p=running(state) && state.pending;
+        return p && Number.isInteger(p.turn) && p.turn>0 && roles[p.stage] ? p : null;
+    };
+
+    function observeClock(state,previous,serverTime,total,now) {
+        const p=pendingIdentity(state);
+        const same=!!p && previous?.run===state?.id && previous.turn===p.turn &&
+            previous.stage===p.stage && previous.started===p.started_at;
+        const valid=Number.isFinite(serverTime) && serverTime>=0;
+        const jumped=valid && same && Number.isFinite(previous.server) &&
+            Math.abs(serverTime-previous.server-age(now,previous.at))>4;
+        const held=same && (previous.held || jumped);
+        let agent=p && valid ? span(p.started_at,serverTime) : null;
+        if (held) {
+            agent=previous.agent===null ? null :
+                previous.agent+(previous.held ? 0 : Math.min(maxClockLead,age(now,previous.at)));
+        }
+        return {run:state?.id,turn:p?.turn,stage:p?.stage,started:p?.started_at,
+            at:now,server:valid ? serverTime : null,total,agent,held};
+    }
+
+    function monitorClock(state,sample,now,offlineAt=null) {
+        if (sample?.run!==state?.id) sample=null;
+        const p=pendingIdentity(state), at=offlineAt===null ? now : offlineAt;
+        const lead=sample ? age(at,sample.at) : 0;
+        const bounded=Math.min(maxClockLead,lead);
+        const stale=offlineAt!==null || lead>maxClockLead;
+        const totalBase=sample?.total?.seconds;
+        const live=running(state) && sample?.total?.live;
+        const total=Number.isFinite(totalBase) && totalBase>=0 ? totalBase+(live ? bounded : 0) : null;
+        const agentBase=p && p.turn===sample?.turn && p.stage===sample.stage && p.started_at===sample.started ? sample.agent : null;
+        const agent=agentBase==null ? null : agentBase+(sample.held ? 0 : bounded);
+        const id=state?.progress?.current;
+        const step=state?.progress?.steps.find(item=>item.id===id);
+        const settled=step ? executedSteps(state).get(id) || [] : [];
+        const relevant=p && id && p.step_id===id;
+        const duplicate=relevant && settled.some(row=>row.turn===p.turn);
+        const evidence=settled.filter(row=>!relevant || row.turn!==p.turn || agent===null);
+        const values=evidence.map(row=>row.seconds).filter(value=>value!==null);
+        if (relevant && agent!==null) values.push(agent);
+        const expected=evidence.length+(relevant && (!duplicate || agent!==null) ? 1 : 0);
+        return {
+            total:{seconds:total,partial:!sample?.total || !!sample.total.partial || !!(live && stale)},
+            agent:{seconds:agent,partial:!!p && (stale || !!sample?.held),active:!!p},
+            step:{id:step?.id,title:step?.title,seconds:values.length ? values.reduce((a,b)=>a+b,0) : null,
+                known:values.length,expected,partial:values.length<expected || !!(relevant && (stale || sample?.held))},
+        };
+    }
+
+    return {roles, timeLabel, duration, clock, fixedTime, running, project, badge, verdict, stepTimes, observeClock, monitorClock};
 })();
 
 if (typeof module !== "undefined") module.exports = Timeline;

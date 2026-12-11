@@ -7,7 +7,7 @@
     --edge: #303c4a;
     --text: #edf2f6;
     --muted: #a4b2c2;
-    --accent: #8be4c5;
+    --accent: #3790FF;
     --warn: #ffd28f;
     font: 14px/1.5 "Segoe UI","Microsoft YaHei",system-ui,sans-serif;
 }
@@ -52,7 +52,7 @@ button:disabled {
 }
 
 button:focus-visible,textarea:focus,input:focus,select:focus,summary:focus-visible {
-    outline: 2px solid #69a893;
+    outline: 2px solid var(--focus,var(--accent));
     outline-offset: 1px;
 }
 
@@ -117,22 +117,6 @@ small {
     padding: 0 6px 25px;
 }
 
-.brand strong {
-    letter-spacing: .08em;
-}
-
-.brand-mark {
-    display: grid;
-    place-items: center;
-    width: 36px;
-    height: 36px;
-    border-radius: 12px;
-    background: var(--accent);
-    color: #122720;
-    font-weight: 800;
-    font-size: 18px;
-}
-
 .navigation {
     overflow: auto;
     flex: 1;
@@ -175,8 +159,8 @@ small {
 }
 
 .history button.active {
-    border-color: #608b7d;
-    background: #22362f;
+    border-color: var(--accent-edge);
+    background: var(--accent-blend);
 }
 
 .sidebar footer {
@@ -291,8 +275,8 @@ main {
 
 .message.user {
     justify-self: end;
-    border-color: #35584f;
-    background: #1b312c;
+    border-color: var(--accent-edge);
+    background: var(--accent-blend);
 }
 
 .message h3 {
@@ -319,9 +303,9 @@ main {
 }
 
 .document-tabs button[aria-pressed=true] {
-    border-color: #43675b;
-    background: #263b34;
-    color: var(--accent);
+    border-color: var(--accent-edge);
+    background: var(--accent-blend);
+    color: var(--accent-text);
 }
 
 .document-controls {
@@ -445,7 +429,7 @@ main {
 .primary {
     background: var(--accent);
     border-color: var(--accent);
-    color: #102820;
+    color: var(--accent-ink);
     font-weight: 700;
     padding: 8px 14px;
 }
@@ -690,10 +674,6 @@ dialog::backdrop {
     .brand {
         padding-left: 0;
     }
-    .brand-mark {
-        width: 30px;
-        height: 30px;
-    }
     .sidebar {
         padding: 16px 8px;
     }
@@ -786,9 +766,9 @@ dialog::backdrop {
 }
 
 .view-switch button[aria-pressed=true] {
-    color: var(--accent);
-    background: #243830;
-    border-color: #426758;
+    color: var(--accent-text);
+    background: var(--accent-blend);
+    border-color: var(--accent-edge);
     font-weight: 650;
 }
 
@@ -1007,6 +987,9 @@ dialog::backdrop {
 
 .layout[data-view=plan] { grid-template-areas: "task" "config"; grid-template-columns: minmax(0, 1fr); }
 .layout[data-view=diagnostics] { grid-template-areas: "diagnostics"; grid-template-columns: minmax(0, 1fr); }
+.layout[data-view=storage] { grid-template-areas: "diagnostics"; grid-template-columns: minmax(0, 1fr); }
+#storage input:not([type=checkbox]) { width: 100%; }
+#storage-resources button { align-self: start; }
 .diagnostics { grid-area: diagnostics; display: grid; min-width: 0; grid-template-columns: minmax(0, 1fr); gap: 12px; align-content: start; overflow-wrap: anywhere; }
 .diagnostics > *, .diagnostics label { min-width: 0; }
 .diagnostics select { width: 100%; text-overflow: ellipsis; }
@@ -1031,4 +1014,13 @@ dialog::backdrop {
     .plan-editor { grid-template-columns: minmax(0, 1fr); }
     .plan-editor details { min-height: 0; }
     .editor-toolbar label { display: none; }
+}
+#skills-dialog {
+    width: min(740px, calc(100vw - 32px));
+    max-height: min(84vh, 840px);
+    overflow: auto;
+}
+#skill-list pre {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
 }

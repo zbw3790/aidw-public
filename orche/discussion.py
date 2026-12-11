@@ -232,7 +232,10 @@ class Discussions:
                 events = self.service.journal.events
                 scope = {"project": str(project), "id": run["id"] if run else None,
                          "pending": {"stage": "discussion"}}
+                skill_turn = None
                 def activity(fields):
+                    if skill_turn:
+                        skill_turn.activity(fields)
                     events.emit("discussion", fields.get("kind", "activity"), state=scope,
                                 data={"request": request, **fields})
 
@@ -256,6 +259,12 @@ class Discussions:
                         knowledge["同工程其他讨论（历史材料）"] = self.context(project, ident)
                         knowledge["开发网络"] = self.service.network_context(
                             project, run, client=self.service.worker_client(worker))
+                        from .skill_turn import TurnSkills
+
+                        skill_turn = TurnSkills(self.service.journal, workspace, Path(temporary), "discussion",
+                                               isolated=bool(run and run["isolated"]))
+                        if context := skill_turn.context():
+                            knowledge["当前技能材料与选用方式"] = context
                         picked = set(attachment_ids + references(text))
                         images = [item["path"] for item in materials if item["id"] in picked and item["image"]]
                         if images:
@@ -265,9 +274,9 @@ class Discussions:
                                               if item["id"] == selection["model"]), {})
                                 if "input_modalities" in model and "image" not in model["input_modalities"]:
                                     raise RunError("当前模型目录没有声明图像输入。图片已保存，可选择支持视觉的模型后重试。")
-                        if stream or images:
+                        if stream or images or skill_turn.materials:
                             opts["stream"] = stream or (lambda *_: None)
-                            opts["attachment_materials"] = materials
+                            opts["attachment_materials"] = list(materials) + skill_turn.materials
                         prompt = make_context_prompt(kind, workspace, state, run, draft, source, knowledge,
                                                      materials=materials, index=self.service.attachments.list(project)[:24],
                                                      retry=retry, text=text, observed=observed)
@@ -284,6 +293,7 @@ class Discussions:
                         output, commands = invoke(receipt, lambda: self.store(folder, state), worker, "discussion", workspace,
                                                   prompt, discussion_knowledge.SCHEMA, Path(temporary), opts,
                                                   launched if "stream" in opts else lambda _: None)
+                        receipt["skills_usage"] = skill_turn.metrics(context)
                         if commands and "stream" in opts:
                             receipt["material_commands"] = commands[:60]
                         answer, knowledge_delta = discussion_knowledge.unpack(output)

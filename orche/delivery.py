@@ -206,6 +206,51 @@ class Deliveries:
             f"\n\n{'已附绑定的长期规划材料，见 materials.json。' if materials else '未提供阶段计划包的长期背景或路线。'}\n"
         )
         documents["PLAN_UPDATES.md"] = updates
+        skill_turns = []
+        for row in history:
+            if not row.get("skills_usage"):
+                continue
+            observations = [{key: item.get(key) for key in ("action", "revision", "status", "sequence",
+                                                            "source", "script_sha256", "artifact_sha256")}
+                            for item in row.get("skill_observations", [])]
+            for item, original in zip(observations, row.get("skill_observations", [])):
+                if original["action"] == "verify":
+                    item["id"] = "p-" + original["content"]["name"]
+            skill_turns.append({"turn": row["turn"], "role": row["stage"], "usage": row["skills_usage"],
+                                "observations": observations, "superseded_by_update": row.get("superseded_by_update"),
+                                "observation_issue": row.get("skill_observation_issue")})
+        if skill_turns:
+            documents["START_HERE.md"] += "\n- [技能阶段证据](evidence/skills.json)仅含本 Run 的索引、实际证据和验证范围。\n"
+            documents["REPORT.md"] += "\n[技能阶段证据](evidence/skills.json)区分已提供索引、可观察读取、实际命令和已验证状态。\n"
+            documents["evidence/skills.json"] = json.dumps({
+                "origin": "historical" if historical else "stage",
+                "turns": skill_turns, "states": state.get("skills_status", []),
+                "sync_pending": state.get("skills_issue"), "token_use": statistics, "extra_model_requests": 0,
+            }, ensure_ascii=False) + "\n"
+        if state.get("work_binding"):
+            workspace_inputs = state.get("workspace_inputs") or {}
+            resource_turns = []
+            for entry in history:
+                if not entry.get("work_resources"):
+                    continue
+                resources = {}
+                for name, ident in entry["work_resources"].items():
+                    fact = entry.get("work_facts", {}).get(name, {})
+                    path = self.journal.workspaces.settlement_path(state["id"], entry["turn"], ident)
+                    proof = read_json(path, {}).get("proof")
+                    prefix = f"storage-evidence/turn-{entry['turn']}"
+                    local = f"{prefix}-{ident}" if path.with_suffix("").is_dir() else prefix
+                    resources[name] = {"id": ident, "kind": fact.get("kind"), "reuse": fact.get("reuse"),
+                                       "candidate": fact.get("candidate"),
+                                       "dependency_inputs": (fact.get("facts") or {}).get("inputs"),
+                                       "evidence": ({"sha256": proof["sha256"], "files": proof["files"],
+                                                     "local": local}
+                                                    if proof else None)}
+                resource_turns.append({"turn": entry["turn"], "role": entry["stage"], "resources": resources})
+            documents["evidence/work-resources.json"] = json.dumps({
+                "isolated_inputs": {key: workspace_inputs.get(key) for key in ("sha256", "files", "bytes", "policy")},
+                "turns": resource_turns,
+            }, ensure_ascii=False) + "\n"
         evidence = {"workspace": identity, "steps": {"actual": steps, "issues": [
             {**{key: row.get(key) for key in ("turn", "step", "stage", "status", "closed_by")},
              "summary": excerpt(row.get("summary"))} for row in progress.get("issues", [])]},
