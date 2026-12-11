@@ -1,0 +1,265 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="aidw-session" content="{{session}}">
+  <title>AIDW Orchestrator · 工作台</title>
+  <meta name="description" content="Autonomous engineering, from planning to delivery.">
+  <link rel="stylesheet" href="/style.css">
+  <script src="/markdown.js" defer></script>
+  <script src="/timeline.js" defer></script>
+  <script src="/diagnostics.js" defer></script>
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <aside class="sidebar">
+    <div class="brand"><span class="brand-mark">A</span><span><strong>AIDW</strong><small>Orchestrator</small></span></div>
+    <section class="navigation">
+      <h2>工程</h2>
+      <label class="sr-only" for="projects">已登记工程</label>
+      <select id="projects"></select>
+      <button id="browse" type="button" class="wide">＋ 接入工程</button>
+      <div class="project-actions">
+        <button id="manual-project" type="button" class="quiet">输入路径</button>
+        <button id="remove-project" type="button" class="quiet" disabled>移除工程</button>
+      </div>
+      <button id="knowledge" type="button" class="wide" disabled>项目知识</button>
+      <div class="nav-heading"><h2>讨论记录</h2><button id="new-discussion" type="button" class="quiet" disabled>＋ 新建</button></div>
+      <div id="discussions" class="history"></div>
+      <h2 class="history-title">开发记录</h2>
+      <div id="history" class="history"></div>
+    </section>
+    <footer><span class="dot"></span> 本机工作台 <button id="exit" type="button" class="quiet">退出</button></footer>
+  </aside>
+  <main>
+    <div id="workbench-head" class="workbench-head">
+    <header class="topbar">
+      <div class="project-heading"><h1 id="page-heading">项目讨论</h1><p id="project-path">请选择一个现有工程</p></div>
+      <div class="live-header">
+        <span id="connection" class="badge">正在检查 Codex</span>
+        <details id="runtime-version" class="runtime-version">
+          <summary id="runtime-label">读取运行版本…</summary>
+          <p id="runtime-info"></p>
+        </details>
+      </div>
+    </header>
+    <nav class="view-switch" aria-label="工作台界面">
+      <button id="view-discussion" type="button" aria-pressed="true">对话</button>
+      <button id="view-plan" type="button" aria-pressed="false">计划与开发</button>
+      <button id="view-work" type="button" aria-pressed="false">工作</button>
+      <button id="view-diagnostics" type="button" aria-pressed="false">系统诊断</button>
+      <span id="shared-run" class="badge">未启动</span>
+    </nav>
+    </div>
+    <div id="page-layout" class="layout" data-view="discussion">
+      <div class="composer">
+        <section class="panel discussion">
+          <div class="section-heading"><h2 id="discussion-title">项目对话</h2><span id="discussion-count" class="badge">讨论 0 次</span></div>
+          <p class="note">在线跟进开发、核对证据和调整当前计划。长期路线由外部主规划 Chat 整理。</p>
+          <div id="messages" class="messages" role="log" aria-label="项目讨论记录"></div>
+          <section id="stream-panel" class="stream-panel" hidden>
+            <strong id="stream-status" role="status"></strong><div id="stream-content" class="markdown"></div>
+          </section>
+          <div id="discussion-end"></div>
+          <div id="discussion-composer" class="discussion-composer">
+          <div class="discussion-controls document-controls">
+            <button id="jump-discussion" type="button" class="quiet" hidden>跳到最新</button>
+            <button id="stop-discussion" type="button" hidden>停止</button>
+            <button id="retry-discussion" type="button" hidden>重试</button>
+            <button id="copy-stream" type="button" hidden>复制正文</button>
+          </div>
+          <form id="discussion-form" class="discussion-form">
+            <label class="sr-only" for="message">讨论消息</label>
+            <textarea id="message" rows="2" maxlength="16000" placeholder="讨论需求、方案，或询问当前开发进度…" disabled></textarea>
+            <button id="ask" class="primary" type="submit" disabled>发送</button>
+          </form>
+          <div class="attachment-toolbar document-controls">
+            <button id="choose-attachments" type="button" disabled>＋ 添加附件</button>
+            <button id="project-attachments" type="button" disabled>项目附件</button>
+            <input id="attachment-input" type="file" multiple hidden>
+            <small>可拖入文件或粘贴图片 · 每个 32 MiB</small>
+          </div>
+          <div id="staged-attachments" class="attachment-list" aria-label="待发送附件"></div>
+          <p id="discussion-note" class="note" role="status"></p>
+          </div>
+          <div id="discussion-knowledge" class="note" hidden>
+            <span id="discussion-knowledge-status" role="status"></span>
+            <button id="retry-discussion-knowledge" type="button">补存知识</button>
+          </div>
+          <details id="discussion-context" hidden>
+            <summary id="context-status">讨论接续</summary>
+            <div id="context-summary" class="markdown"></div>
+            <button id="retry-continuation" type="button" hidden>重试接续摘要</button>
+          </details>
+        </section>
+        <div id="plan-stack" class="plan-stack" hidden>
+        <section class="panel task-panel">
+          <div class="section-heading"><h2>计划与开发</h2><button id="new" type="button" class="quiet">新任务</button></div>
+          <div class="document-tabs" aria-label="任务输入方式">
+            <button id="tab-plan" type="button">PLAN.md</button>
+            <button id="tab-update" type="button" disabled>PLAN_UPDATE.md</button>
+            <button id="tab-direct" type="button">直接任务</button>
+          </div>
+          <div id="document-controls" class="document-controls" hidden>
+            <button id="generate-plan" type="button">从讨论生成</button>
+            <button id="save-plan" type="button">保存</button>
+            <button id="import-plan" type="button">导入 Markdown</button>
+            <input id="plan-file" type="file" accept=".md,.markdown,text/markdown,text/plain" hidden>
+            <button id="import-stage" type="button">导入阶段计划包</button>
+            <input id="stage-file" type="file" accept=".zip,.md,.markdown" hidden>
+          </div>
+          <div class="stage-context">
+            <label>前序阶段 <select id="preceding-stage"></select></label>
+            <p id="preceding-note" class="note"></p>
+          </div>
+          <p id="draft-status" class="note" role="status"></p>
+          <p id="stage-import-note" class="note" role="status" hidden></p>
+          <form id="task-form">
+            <div class="editor-toolbar">
+              <label>编辑区宽度 <input id="editor-width" type="range" min="28" max="72" value="52"></label>
+              <button id="plan-attachments" type="button" class="quiet">项目附件</button>
+            </div>
+            <div class="plan-editor">
+              <label class="sr-only" for="task">开发需求</label>
+              <textarea id="task" required maxlength="48000" rows="14"></textarea>
+              <details id="document-preview" open><summary>Markdown 预览</summary><div id="preview-body" class="markdown"></div></details>
+            </div>
+            <div class="task-actions">
+              <label id="isolation-option" class="check"><input type="checkbox" id="isolated"> 在独立副本开发</label>
+              <button id="start" type="submit" class="primary" disabled>启动开发 <span aria-hidden="true">→</span></button>
+              <button id="apply-update" type="button" class="primary" hidden>应用到当前运行</button>
+            </div>
+          </form>
+        </section>
+        </div>
+      </div>
+      <div class="right-column">
+        <section class="panel execution" aria-labelledby="execution-title" hidden>
+          <div class="section-heading"><h2 id="execution-title">工作流</h2><span class="badge" id="run-status">未启动</span></div>
+          <p id="run-empty" class="note">选择开发记录，或从当前计划启动开发。</p>
+          <div id="run-body" hidden>
+            <h3 id="run-task" class="work-task"></h3>
+            <section id="step-progress" class="step-progress" aria-label="总体计划和实际步骤" hidden></section>
+            <div class="run-clocks">
+              <div><span>实际开发时长</span><strong id="total-time">—</strong><small id="clock-scope">排除暂停及中断等待</small></div>
+              <div><span>当前 Agent 用时</span><strong id="agent-time">—</strong><small id="agent-role">待开始</small></div>
+            </div>
+            <div id="run-metrics" class="metrics"></div>
+            <div class="run-controls"><button id="pause" type="button" disabled>检查点暂停</button><button id="stop" type="button" disabled>停止</button><button id="resume" type="button" disabled>继续</button></div>
+            <details id="run-network"><summary>此运行的开发网络</summary>
+              <p id="run-network-result" class="note"></p>
+              <button id="run-diagnostics" type="button">查看诊断与下载包</button>
+            </details>
+            <button id="edit-run-settings" type="button" class="quiet" hidden>编辑本 Run 参数</button>
+            <p id="run-note" class="note" role="status"></p>
+            <section id="stage-delivery" hidden aria-labelledby="stage-delivery-title">
+              <div class="section-heading"><h3 id="stage-delivery-title">阶段交付</h3></div>
+              <p id="stage-delivery-status" class="note" role="status"></p>
+              <div class="document-controls">
+                <button id="download-stage" type="button" hidden>下载阶段交付 ZIP</button>
+                <button id="retry-stage" type="button" hidden>重试生成</button>
+              </div>
+            </section>
+            <div id="results" class="results"></div>
+            <details id="trace" open><summary>实际活动与命令日志</summary><div id="activity" class="terminal"></div></details>
+          </div>
+        </section>
+        <section class="panel configuration" aria-labelledby="config-title" hidden>
+        <div class="section-heading"><h2 id="config-title">模型与运行</h2><button id="refresh" type="button" class="quiet">刷新目录</button></div>
+        <p id="config-scope" class="note"></p>
+        <p id="catalog-note" class="note"></p>
+        <div id="role-settings"></div>
+        <details id="resources"><summary>运行资源</summary><div id="limits" class="limits"></div></details>
+        <details id="usage"><summary>项目用量</summary><div id="usage-data" class="note"></div></details>
+        <p id="settings-status" class="note" role="status">模型与运行设置自动保存。</p>
+        <button id="retry-settings" type="button" hidden>重试保存</button>
+        </section>
+      </div>
+      <section id="diagnostics" class="panel diagnostics" aria-label="系统诊断" hidden>
+        <p id="diagnostic-summary" class="note" role="status"></p>
+        <form id="diagnostic-filters" class="diagnostic-filters">
+          <label>事件范围 <select id="diagnostic-scope"><option value="system">全局</option><option value="project">当前工程</option><option value="run">指定 Run</option></select></label>
+          <label>Run <select id="diagnostic-run" disabled></select></label>
+          <label>级别 <select name="level"><option value="">全部</option><option>INFO</option><option>WARNING</option><option>ERROR</option><option>CRITICAL</option></select></label>
+          <label>角色 <select name="role"><option value="">全部</option><option value="discussion">Discussion</option><option value="plan">Planner</option><option value="replan">Planner 更新</option><option value="accept">Planner 验收</option><option value="develop">Developer</option><option value="review">Reviewer</option><option value="test">Tester</option></select></label>
+          <label>模块 <input name="module" placeholder="例如 native" maxlength="40"></label>
+          <label>回合 <input name="turn" type="number" min="1"></label>
+          <label>关键词 <input name="q" maxlength="180"></label>
+          <button type="submit">筛选并刷新</button>
+        </form>
+        <details id="diagnostic-recovery"><summary>故障、恢复与诊断包</summary>
+          <p id="diagnostic-fault" class="note"></p>
+          <details id="diagnostic-record" hidden><summary>故障与复验详情</summary><pre></pre></details>
+          <form id="diagnostic-report" hidden>
+            <label>外部修复或检查记录 <textarea maxlength="4000" required></textarea></label>
+            <button type="submit">登记到原 Run</button>
+          </form>
+          <p class="note">导出包包含脱敏事件与运行快照。分享前请先检查内容。</p>
+          <button id="diagnostic-export" type="button">生成并下载诊断包</button>
+          <div id="diagnostic-bundles" class="run-controls"></div>
+        </details>
+        <details id="network-settings"><summary>原生执行与联网探针</summary>
+          <p class="note">新派发统一请求联网，文件沙箱仍由 Codex 管理。探针仅核查同角色能力。</p>
+          <div class="diagnostic-filters">
+            <label>诊断角色 <select id="network-role"><option value="discussion">Discussion</option><option value="plan">Planner</option><option value="develop" selected>Developer</option><option value="review">Reviewer</option><option value="test">Tester</option></select></label>
+            <label>诊断范围 <select id="network-scope"><option value="project">所选工程</option><option value="run">所选 Run</option></select></label>
+            <label>附加官方 HTTPS 地址 <input id="network-url" type="url" maxlength="2048" autocomplete="off" spellcheck="false"></label>
+          </div>
+          <div class="run-controls"><button id="network-check" type="button">开始探针</button><button id="network-cancel" type="button" disabled>取消</button></div>
+          <div id="network-result" class="note" role="status"></div>
+        </details>
+        <h2>事件日志</h2>
+        <p class="note" id="diagnostic-error" role="status"></p>
+        <div id="diagnostic-events"></div>
+        <button id="diagnostic-more" type="button" hidden>加载更早事件</button>
+      </section>
+    </div>
+    <p id="notice" role="status" aria-live="polite"></p>
+  </main>
+  <dialog id="attachments-dialog" aria-labelledby="attachments-title">
+    <div class="section-heading"><h2 id="attachments-title">项目附件</h2><button id="close-attachments" type="button">关闭</button></div>
+    <div id="attachment-library" class="attachment-list"></div>
+  </dialog>
+  <dialog id="knowledge-dialog" aria-labelledby="knowledge-title">
+    <div class="section-heading"><h2 id="knowledge-title">项目知识</h2><button id="close-knowledge" type="button" class="quiet">关闭</button></div>
+    <p id="knowledge-source" class="note"></p>
+    <div class="document-controls"><button id="read-knowledge" type="button">重新读取</button><button id="work-knowledge" type="button" hidden>查看副本知识</button></div>
+    <p id="knowledge-error" class="note" role="status"></p>
+    <div id="knowledge-documents" class="knowledge-list"></div>
+    <form id="knowledge-edit">
+      <label for="knowledge-notes">我的 Markdown 笔记</label>
+      <textarea id="knowledge-notes" rows="5" maxlength="48000"></textarea>
+      <div class="document-controls"><button id="save-knowledge" type="submit">保存笔记</button></div>
+    </form>
+    <details id="knowledge-facts"><summary>确认、观察与未决事项</summary><div id="fact-list" class="knowledge-list"></div>
+      <form id="fact-form" class="knowledge-form">
+        <label>要纠正的知识 <select id="fact-replaces"><option value="">新增决定</option></select></label>
+        <label>明确决定 <textarea id="fact-text" rows="2" maxlength="1500" required></textarea></label>
+        <button type="submit">登记确认决定</button>
+      </form>
+    </details>
+    <button id="replay-knowledge" type="button" hidden>从原回执补存知识</button>
+  </dialog>
+  <dialog id="project-dialog" aria-labelledby="choose-title">
+    <div class="section-heading"><h2 id="choose-title">选择工程目录</h2><button id="close-project" type="button" class="quiet">关闭</button></div>
+    <form id="project-form">
+      <label for="folder-input">目录路径</label>
+      <input id="folder-input" type="text" required>
+      <p id="folder-error" role="status" class="note"></p>
+      <button id="add-project" class="primary" type="submit">使用此目录</button>
+    </form>
+  </dialog>
+  <dialog id="remove-dialog" aria-labelledby="remove-title">
+    <form method="dialog">
+      <h2 id="remove-title">移除工程登记</h2>
+      <p id="remove-path" class="note"></p>
+      <p>仅从 AIDW 列表移除。本地工程、讨论、附件、运行历史和交付均保留。</p>
+      <div class="document-controls">
+        <button id="cancel-remove" value="cancel">取消</button>
+        <button id="confirm-remove" class="primary" value="confirm">确认移除</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>
