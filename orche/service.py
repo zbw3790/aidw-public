@@ -220,7 +220,7 @@ class Service:
             previous, _ = self.previous_stage(project, preceding)
             if discussion:
                 self.discussions.read(project, discussion)
-            with self.prepare_worker(project) as worker:
+            with self.prepare_worker(project, options.get("roles")) as worker:
                 materials = self.attachments.bind(project, references(task))
                 origins = stage_sources(self.attachments, project, materials)
                 metadata = {}
@@ -259,7 +259,7 @@ class Service:
                 options["network"] = prior_options["network"]
             state["options"] = options
             state["options"].pop("discussion", None)
-            with self.prepare_worker(project) as worker:
+            with self.prepare_worker(project, options.get("roles") if options!=prior_options else None) as worker:
                 fault = recovery.active_fault(state)
                 client = self.worker_client(worker)
                 related = state.get("pause_source") in {"execution", "planner", "repeated_environment"}
@@ -553,14 +553,20 @@ class Service:
         return result
 
     @contextmanager
-    def prepare_worker(self, project):
+    def prepare_worker(self, project, roles=None):
         if self.worker_factory is not NativeCodex:
             yield self.worker_factory(self.executable or self.cli())
             return
         with self.catalog_lock:
             client = self.clients.select()
-            if not self._catalog(project, client, False)["account"]:
+            directory = self._catalog(project, client, False)
+            if not directory["account"]:
                 raise RunError("Codex 尚未登录。请在本机终端使用官方 codex login，登录后继续。")
+            if roles:
+                available = {item["id"]: item["efforts"] for item in directory["models"]}
+                for role, row in roles.items():
+                    if row["enabled"] and row["effort"] not in available.get(row["model"], ()):
+                        raise RunError(f"{role} 的模型或推理强度不可用。请刷新目录并重新选择。")
             self.active_workers += 1
         try:
             yield NativeCodex(client.path, client=client)

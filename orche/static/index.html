@@ -181,6 +181,7 @@
             <label>前序阶段 <select id="preceding-stage"></select></label>
             <p id="preceding-note" class="note"></p>
           </div>
+          <p id="stage-models" class="note" hidden></p>
           <p id="draft-status" class="note" role="status"></p>
           <p id="stage-import-note" class="note" role="status" hidden></p>
           <form id="task-form">
@@ -226,14 +227,19 @@
               </div>
               <div class="run-clocks">
                 <div><span title="实际开发时长，排除暂停和中断等待">总耗时</span><strong id="total-time">—</strong><small id="clock-scope"></small></div>
+                <div id="eta-box" tabindex="0"><span>预计剩余</span><strong id="eta-time">估算中</strong><small id="eta-note"></small></div>
                 <div><span>当前步骤耗时</span><strong id="step-time">—</strong><small id="step-clock-title"></small></div>
                 <div><span>当前 Agent 耗时</span><strong id="agent-time">—</strong><small id="agent-role">待开始</small></div>
               </div>
               <div class="run-controls"><button id="pause" type="button" disabled>检查点暂停</button><button id="stop" type="button" disabled>停止</button><button id="resume" type="button" disabled>继续</button></div>
             </div>
             <section id="step-progress" class="step-progress" aria-label="总体计划和实际步骤" hidden></section>
+            <div id="all-steps" class="compact-pop" popover="auto" aria-label="全部步骤"></div>
+            <div id="step-hint" role="tooltip" hidden></div>
             <div id="flow-controls" class="flow-controls">
               <div class="segmented" aria-label="工作流视图"><button type="button" data-flow="steps" aria-pressed="true">按步骤</button><button type="button" data-flow="lanes">Agent 泳道</button><button type="button" data-flow="time">执行时间线</button></div>
+              <button type="button" id="role-compare" popovertarget="model-map">模型对照</button>
+              <div id="model-map" class="compact-pop" popover="auto"></div>
               <button id="flow-filter-toggle" type="button" popovertarget="flow-filters">筛选</button>
               <div id="flow-filters" popover="auto">
                 <input id="flow-search" type="search" aria-label="筛选工作流" placeholder="搜索回合、步骤或报告">
@@ -276,6 +282,7 @@
         <div class="section-heading"><div class="branded-heading"><img src="/aidw-symbol.svg" alt="AIDW" width="30" height="30"><h2 id="config-title">模型与运行</h2></div><div class="document-controls"><button id="refresh" type="button" class="quiet">刷新目录</button><button id="close-config" type="button">关闭</button></div></div>
         <p id="config-scope" class="note"></p>
         <p id="catalog-note" class="note"></p>
+        <button type="button" id="copy-daily" hidden>套用日常模型配置</button>
         <div id="role-settings"></div>
         <details id="resources"><summary>运行资源</summary><div id="limits" class="limits"></div></details>
         <button id="config-insights" type="button" class="quiet">打开资源用量分析</button>

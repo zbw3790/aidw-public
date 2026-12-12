@@ -141,6 +141,16 @@ const Monitor = (() => {
         if (visible) afterChange(pending);
     }
 
+    function browse(header) {
+        if (!state || !visibleNode(header)) return;
+        cancel();
+        state.mode=browsing;
+        manualUntil=direction=0;
+        move(scroller.scrollTop+header.getBoundingClientRect().top-scroller.getBoundingClientRect().top-5);
+        state.reading=capture();
+        paint();
+    }
+
     function jump(fallback) {
         if (!state) return;
         state.mode=following;
@@ -204,5 +214,5 @@ const Monitor = (() => {
         resize.observe(scroller);
         resize.observe(results);
     }
-    return {setScope,setVisible,beforeChange,afterChange,jump};
+    return {setScope,setVisible,beforeChange,afterChange,jump,browse};
 })();

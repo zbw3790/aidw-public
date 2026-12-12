@@ -85,7 +85,7 @@ function showView(next) {
     }
     $("page-heading").textContent = viewNames[view];
     if (options) showSettings();
-    if (view === "plan" && !draftOptions && !stageLoading) void prepareStage();
+    if (view === "plan" && !stageLoading) void prepareStage();
     if (view === "diagnostics") Diagnostics.open();
     if (view === "storage") Storage.open();
     if (view === "overview" || view === "insights") Insights.open(view);
@@ -105,13 +105,37 @@ function showRuntime(notifications = runtime?.notifications) {
     ].filter(Boolean).join("\n");
 }
 
+let estimate;
+function showEstimate(times) {
+    const box=$("eta-box"), text=$("eta-time"), note=$("eta-note");
+    const paused=run?.status==="PAUSED" || run?.recoverable_checkpoint;
+    const set=(label,detail,help)=>{
+        if (text.textContent!==label) text.textContent=label;
+        if (note.textContent!==detail) note.textContent=detail;
+        box.dataset.explanation=help;
+        box.setAttribute("aria-label","预计剩余 "+label+" "+help);
+    };
+    if (run?.status==="COMPLETED" && !run.pending) return set("0m","完成","已完成结算");
+    if (!estimate?.seconds || !Number.isFinite(estimate.seconds))
+        return set(paused ? "未知" : run?.status==="RUNNING" ? "估算中" : "—","",paused ? "完成时间未知" : "无足够可比的步骤与回合样本");
+    const {seconds,live,samples,steps,scope,confidence}=estimate;
+    const elapsed=times.agent.seconds || 0;
+    // A long-running command still has residual work. Never count down a pause.
+    const left=live ? seconds-live+Math.max(live-elapsed,live*.25, (elapsed-live)*.25) : seconds;
+    const minutes=Math.max(1,Math.round(left/60)), h=Math.floor(minutes/60), m=minutes%60;
+    const label="约 "+(h?h+"h ":"")+(m?m+"m":"");
+    set(label,paused ? "暂停" : offline ? "暂断" : confidence+"置信",
+        (paused ? "完成时间未知，继续后有效工作量估计。":"仅有效开发时间，可随计划和工种调整。")+
+        scope+"等历史 · "+samples+" 回合 · "+steps+" 个步骤样本 · 置信度"+confidence);
+}
+
 function paintClocks() {
     const times = Timeline.monitorClock(run,clockSample,performance.now(),offlineAt);
     const label = ({seconds,partial}) => seconds === null ? "未知" : (partial ? "≥ " : "") + Timeline.timeLabel(seconds);
     const setText = (node,text) => { if (node && node.textContent !== text) node.textContent = text; };
     setText($("total-time"),label(times.total));
     setText($("clock-scope"),offline ? "连接暂断" : times.total.partial ? "已确认下界" : "");
-    $("total-time").title = "排除暂停和中断等待";
+    $("total-time").title = (times.total.partial ? "已确认下界 · " : "")+"排除暂停和中断等待";
     setText($("step-time"),times.step.id ? label(times.step) : "—");
     setText($("step-clock-title"),times.step.id || "");
     $("step-time").title = times.step.id ? times.step.title+" · 已确认区间 "+times.step.known+"/"+times.step.expected : "";
@@ -120,6 +144,7 @@ function paintClocks() {
     $("agent-time").title = clockSample?.held ? "时间基准异常，等待可信读回" : "";
     const node = document.querySelector("[data-active-clock]");
     setText(node,agent);
+    showEstimate(times);
 }
 
 async function api(path, data, signal) {
@@ -239,11 +264,65 @@ function renderStageContext() {
     ].join(" · ") : (stageReference?.error || "");
 }
 
+// One unsubmitted stage per project, conversation and input mode. Retire on start.
+// Editing a plan or changing its predecessor does not create a new stage.
+let stageKey, edits = new Set(), savingEpoch = 0;
+function slot(mode=documentMode) {
+    const head = project.runs.find(row => row.status === "COMPLETED")?.id || null;
+    return "aidw-stage-v2:" + JSON.stringify([project.path, discussionId, mode, head]);
+}
+function storeStage() {
+    if (stageKey && draftOptions) remember(stageKey, {choice:stageReference?.choice ?? "",
+        base:options, fields:[...edits], options:draftOptions});
+}
+function mergeStage(previous) {
+    const next = structuredClone(options);
+    delete next.network;
+    delete next.discussion;
+    edits = new Set();
+    if (previous?.base && Array.isArray(previous.fields)) {
+        for (const role of roleNames) for (const field of ["model","effort","enabled","timeout"]) {
+            const key=role+"."+field, source=previous.options?.roles?.[role];
+            if (previous.fields.includes(key) && source && Object.hasOwn(source,field)) {
+                next.roles[role][field]=source[field];
+                edits.add(key);
+            }
+        }
+        for (const key of Object.keys(labels)) if (previous.fields.includes(key) && Object.hasOwn(previous.options,key)) {
+            next[key]=previous.options[key];
+            edits.add(key);
+        }
+    }
+    return next;
+}
+async function daily() {
+    const revision=settingsRevision, ticket=++savingEpoch;
+    const saved=(await api("settings")).options;
+    if (ticket!==savingEpoch || revision!==settingsRevision || revision!==savedRevision) return false;
+    if (saved.roles && saved.discussion && JSON.stringify(options)!==JSON.stringify(saved)) options=saved;
+    return true;
+}
+function describe(row) {
+    return row ? (row.enabled===false ? "停用 · " : "")+(row.model || "未指定")+" / "+(row.effort || "未指定") : "未记录";
+}
+function stageSummary() {
+    const box=$("stage-models");
+    box.hidden=!draftOptions || documentMode==="update";
+    if (box.hidden) return;
+    const text=["本阶段 · 日常设置"+(edits.size ? " + "+edits.size+" 项自定" : ""),
+        ...roleNames.map(role=>role+" "+describe(draftOptions.roles[role])+
+            (blocks(draftOptions.roles[role]) ? " ⚠ "+blocks(draftOptions.roles[role]) : ""))].join("　");
+    if (box.textContent!==text) box.textContent=text;
+}
 async function prepareStage(choice, {reset = false} = {}) {
     if (!project || !options) return;
-    const path = project.path, id = discussionId, key = draftKey("settings"), epoch = ++stageRequest;
-    const previous = reset ? null : cached(key, null);
-    if (choice === undefined) choice = previous?.choice ?? (run?.status === "COMPLETED" ? run.id :
+    const path=project.path, id=discussionId, key=slot(), epoch=++stageRequest;
+    const previous=cached(key,null);
+    if (!previous && cached(draftKey("settings"),null)) {
+        notice("旧阶段草稿未区分手动选择，已采用日常模型。");
+        remember(draftKey("settings"),undefined);
+    }
+    if (!reset && choice === undefined) choice = previous?.choice ?? (run?.status === "COMPLETED" ? run.id :
         project.runs.find(row => row.id === activeId && row.status === "COMPLETED")?.id);
     const query = new URLSearchParams({path});
     if (choice === "") query.set("none", "1");
@@ -252,16 +331,12 @@ async function prepareStage(choice, {reset = false} = {}) {
     stageLoading = true;
     startButton();
     try {
-        const details = await api("stage-defaults?" + query);
+        const [details] = await Promise.all([api("stage-defaults?" + query), daily()]);
         if (project?.path !== path || discussionId !== id || epoch !== stageRequest) return;
         stageReference = {...details, choice: details.reference?.id ?? ""};
-        draftOptions = previous?.options || structuredClone(options);
-        if (!previous?.options) {
-            if (details.options?.roles) draftOptions.roles = structuredClone(details.options.roles);
-        }
-        delete draftOptions.network;
-        draftOptions.discussion = options.discussion;
-        remember(key, {choice: stageReference.choice, options: draftOptions});
+        stageKey=key;
+        draftOptions=mergeStage(previous);
+        storeStage();
     } catch (error) {
         if (project?.path !== path || discussionId !== id || epoch !== stageRequest) return;
         stageReference = {choice: choice ?? "", error: error.message};
@@ -282,6 +357,7 @@ function startButton() {
         (documentMode === "plan" && !!stageImporting) || Object.values(selected.roles).some(blocks);
     $("draft-status").textContent = blocked ? "工程有未结运行 " + blocked.id.slice(0, 8) + "，请在工作页查看或继续原运行。" :
         run?.status === "COMPLETED" ? "正在保留前序运行的历史视图。启动将创建新的独立阶段记录。" : "";
+    stageSummary();
     discussionControls();
 }
 
@@ -322,24 +398,25 @@ function showRoles() {
         field.append(make("legend", role === "Discussion" ? "Discussion Agent" : role));
         const hint = make("small");
         hint.className = "warn";
-        const indicate = () => {
+        const indicate = (...fields) => {
             hint.textContent = blocks(row);
             hint.hidden = !hint.textContent;
             startButton();
-            settingsChanged(role);
+            settingsChanged(role,...fields);
         };
         const models = (catalog?.models || []).map(item => ({id: item.id, label: item.display_name && item.display_name !== item.id ?
             `${item.display_name} (${item.id})` : item.id}));
         const model = roleInput("模型", role + "-model", row.model, models, value => {
             const entry = catalogModel(value);
             row.model = value;
-            if (!entry.efforts.includes(row.effort)) row.effort = entry.default_effort;
+            const adjusted=!entry.efforts.includes(row.effort);
+            if (adjusted) row.effort = entry.default_effort;
             populate(effort.querySelector("select"), effortItems(value), row.effort);
-            indicate();
+            indicate("model", ...(adjusted ? ["effort"] : []));
         });
         const effort = roleInput("推理强度", role + "-effort", row.effort, effortItems(row.model), value => {
             row.effort = value;
-            indicate();
+            indicate("effort");
         });
         grid.append(model, effort);
         field.append(grid);
@@ -350,7 +427,7 @@ function showRoles() {
         toggle.type = "checkbox";
         toggle.checked = row.enabled;
         toggle.disabled = view === "plan" && !draftOptions;
-        toggle.onchange = () => { row.enabled = toggle.checked; indicate(); };
+        toggle.onchange = () => { row.enabled = toggle.checked; indicate("enabled"); };
         enable.prepend(toggle);
         field.append(enable);
         hint.textContent = blocks(row);
@@ -363,8 +440,9 @@ function showRoles() {
 
 function showSettings() {
     const selected = effectiveOptions();
-    $("config-scope").textContent = view === "plan" ? "本阶段设置。修改仅用于即将启动的新 Run。" :
-        runOptions ? "原 Run 参数，仅在按继续后应用。" : "日常模型与运行设置，自动保存。";
+    $("copy-daily").hidden=!(runOptions && selected===runOptions);
+    $("config-scope").textContent = view === "plan" ? "本阶段 · 默认使用日常配置，前序仅关联工程成果。修改只用于新 Run。" :
+        runOptions ? "原 Run 参数 · 关闭面板后按继续生效，退出编辑将撤销。" : "日常模型与运行设置 · 自动保存，不改变已有 Run。";
     if (view === "plan" && !draftOptions) showSaveStatus("正在读取阶段设置。");
     else if (selected !== options) showSaveStatus(view === "plan" ? "阶段配置只保存在本浏览器。" : "继续原运行后生效。");
     else if (settingsRevision === savedRevision) showSaveStatus("日常设置已保存。");
@@ -384,7 +462,7 @@ function showSettings() {
                 return;
             }
             selected[key] = input.valueAsNumber;
-            settingsChanged();
+            settingsChanged(null,key);
         };
         field.append(input);
         container.append(field);
@@ -394,6 +472,7 @@ function showSettings() {
         const field = make("label", role + " 回合时限（留空沿用默认）"), input = make("input");
         field.className = "worker-limit";
         input.type = "number";
+        input.disabled=view==="plan" && !draftOptions;
         input.min = 1;
         input.max = 14400;
         input.value = row.timeout ?? "";
@@ -403,7 +482,7 @@ function showSettings() {
                 return;
             }
             row.timeout = input.value ? input.valueAsNumber : null;
-            settingsChanged(role);
+            settingsChanged(role,"timeout");
         };
         field.append(input);
         container.append(field);
@@ -416,10 +495,11 @@ function showSaveStatus(text, failed = false) {
     $("retry-settings").hidden = !failed;
 }
 
-function settingsChanged(role) {
+function settingsChanged(role,...fields) {
     if (effectiveOptions() !== options) {
         if (view === "plan" && draftOptions) {
-            remember(draftKey("settings"), {choice: stageReference?.choice ?? "", options: draftOptions});
+            for (const field of fields) edits.add(role ? role+"."+field : field);
+            storeStage();
         }
         startButton();
         return;
@@ -863,7 +943,8 @@ async function newDiscussion({carry = false} = {}) {
             stageLoading = false;
             stageReference = choice;
             draftOptions = priorOptions;
-            remember(draftKey("settings"), {choice: choice?.choice ?? "", options: draftOptions});
+            stageKey=slot();
+            storeStage();
             renderStageContext();
             if (view === "plan") showSettings();
         }
@@ -979,7 +1060,9 @@ async function retryDiscussionKnowledge() {
 }
 
 function showDocument(mode, {saveMode = true} = {}) {
+    const switched=documentMode!==mode;
     documentMode = mode;
+    if (switched && view==="plan" && project) void prepareStage();
     for (const key of ["direct", "plan", "update"]) $("tab-" + key).setAttribute("aria-pressed", String(mode === key));
     $("task").value = drafts[mode];
     if (saveMode && project) remember(draftKey("mode"), mode);
@@ -1388,13 +1471,42 @@ function recordText(row) {
             (Timeline.verdict[evidence.original_verdict] || evidence.original_verdict || "未记录") +
             " · 应用裁定 " + (Timeline.verdict[result.verdict] || result.verdict || "—") : "",
         evidence?.note, evidence?.gap,
-        model ? "选择 " + (model.selected || "Codex 默认") + " / " + (model.effort || "—") +
-            " · 请求 " + (model.requested || "—") + " / " + (model.requested_effort || "—") +
-            (model.provider_model ? " · 服务端 " + model.provider_model + " / " + (model.provider_effort || "—") : "") : "",
+        row.outcome==="plan_update" ? "" : "选择 "+(model?.selected || "未知")+" / "+(model?.effort || "未知")+
+            " · 请求 "+(model?.requested || "未知")+" / "+(model?.requested_effort || "未知")+
+            " · 提供方路由 "+(model?.provider_model || "未知")+" / "+(model?.provider_effort || "未知"),
         row.outcome !== "plan_update" ? "控制器 " + (controller?.version || "版本未记录") +
             (controller?.source ? " · " + controller.source : "") : "",
     ].filter(Boolean).join("\n\n");
 }
+
+function modelMap() {
+    if (!run || !options) return;
+    const box=$("model-map");
+    const rows=roleNames.map(role=>{
+        const next=run.options.roles?.[role];
+        return [role,describe(next),describe(options.roles[role])];
+    });
+    const difference=rows.filter(([,next,saved])=>next!==saved).length;
+    $("role-compare").textContent=difference ? "模型对照 · "+difference+" 项不同" : "模型对照";
+    if (!box.matches(":popover-open")) return;
+    const table=make("table");
+    for (const cells of [["后台角色","本 Run 配置","日常设置"],...rows]) {
+        const tr=table.insertRow();
+        for (const value of cells) tr.insertCell().textContent=value;
+        if (tr.rowIndex>0 && cells[1]!==cells[2]) tr.className="warn";
+    }
+    const model=run.pending?.model;
+    box.replaceChildren(make("strong","执行参数 · 后续派发依据"),table,
+        make("p","Discussion · 日常独立配置　"+describe(options.discussion)),
+        make("p",$("agent-role").title+" · 提供方路由 "+(model?.provider_model || "未知")+" / "+(model?.provider_effort || "未知")),
+        make("small",runOptions ? "编辑尚未应用，按继续后生效。" : "修改日常设置不影响已有 Run。可在检查点编辑本 Run 参数。"));
+}
+$("model-map").ontoggle=async event=>{
+    if (event.newState==="open") {
+        modelMap();
+        try { await daily(); modelMap(); } catch { notice("日常配置暂未刷新。",true); }
+    }
+};
 
 function render(activity, first = false) {
     const state = run, status = state?.status;
@@ -1436,6 +1548,15 @@ function render(activity, first = false) {
     $("agent-role").textContent = active && state.pending ? role + " · #" + state.pending.turn :
         state.recoverable_checkpoint ? "上次执行待接续" : status === "COMPLETED" ? "无在途 Agent" :
             (role ? role + " · " : "") + (status === "PAUSED" ? "待继续" : "待开始");
+    const dispatch=state.pending?.model;
+    if (active && state.pending) {
+        const requested=dispatch?.requested || (state.pending.process && dispatch?.selected);
+        const effort=dispatch?.requested ? dispatch.requested_effort : dispatch?.effort;
+        $("agent-role").textContent+=" · "+(requested ? "请求 "+requested+" / "+(effort || "未知") :
+            dispatch?.selected ? "已选 "+describe(dispatch) : "请求未知");
+    }
+    $("agent-role").title=$("agent-role").textContent;
+    modelMap();
     $("run-identity").textContent = "Run " + state.id.slice(0,8);
     $("run-identity").title = state.id;
     $("run-full-id").textContent = "Run " + state.id + (state.plan_document ? " · " + state.plan_document : "");
@@ -1532,13 +1653,17 @@ async function applySnapshot(id,first,current,data,signal) {
         showNotice("connection","连接已恢复，已读回本 Run 的最新状态。","success");
     }
     run = data.run || null;
+    estimate=data.eta;
+    if (runOptions && run && run.status!=="PAUSED" && !run.recoverable_checkpoint) runOptions=null;
     stageDelivery = data.stage_delivery;
     runNetwork = data.network;
     clockSample = Timeline.observeClock(run,clockSample,data.server_time,data.active_time,performance.now());
     if (project && run?.status) {
         const record = project.runs.find(row => row.id === id);
         if (record) {
+            const completed=record.status!=="COMPLETED" && run.status==="COMPLETED";
             record.status = run.status;
+            if (completed && view==="plan") void prepareStage();
             const selected = $("history").querySelector("button.active");
             if (selected) selected.title = record.task + " · " + (states[record.status] || record.status);
         }
@@ -1625,21 +1750,42 @@ async function submit(event) {
     event.preventDefault();
     if ($("start").disabled || !project || !options) return;
     const selection = projectVersion, mode = documentMode, origin = discussionId;
+    const key=stageKey;
     const payload = {project: project.path, task: drafts[mode], options: structuredClone(draftOptions || options),
         isolated: $("isolated").checked, plan: mode === "plan", preceding: stageReference?.choice ?? ""};
     pending = true;
     startButton();
     notice("");
     try {
+        const confirmed=await daily();
+        if (!confirmed || settingsRevision!==savedRevision || key!==stageKey || key!==slot() || mode!==documentMode || !draftOptions)
+            throw new Error("请等待阶段和日常配置就绪。");
+        const fresh=mergeStage({base:options,fields:[...edits],options:draftOptions});
+        if (JSON.stringify(fresh)!==JSON.stringify(payload.options)) {
+            draftOptions=fresh;
+            storeStage();
+            showSettings();
+            throw new Error("配置刚刚发生变化，已刷新本阶段选项，请按显示配置启动。");
+        }
+        const invalid=Object.values(fresh.roles).find(blocks);
+        if (invalid) throw new Error(blocks(invalid));
         if (payload.plan) await saveDocument();
         if (projectVersion !== selection || project?.path !== payload.project ||
                 (origin && origin !== discussionId) || drafts[mode] !== payload.task) return;
         payload.discussion = discussionId;
         const id = (await hashText(JSON.stringify([payload.project, payload.discussion, payload.preceding,
             payload.task, payload.isolated, payload.plan]))).slice(0, 32);
-        if (projectVersion !== selection || payload.discussion !== discussionId) return;
+        if (projectVersion !== selection || payload.discussion !== discussionId ||
+                payload.preceding!==(stageReference?.choice ?? "") || !draftOptions ||
+                JSON.stringify(payload.options)!==JSON.stringify(draftOptions)) {
+            notice("阶段内容已变化，未启动。请以当前配置为准。",true);
+            return;
+        }
         const accepted = await api("start", {id, ...payload});
         if (projectVersion !== selection || project?.path !== payload.project) return;
+        remember(key,undefined);
+        stageKey=null;
+        draftOptions=null;
         showView("work");
         openRun(accepted.id);
         const refreshed = await api("project?path=" + encodeURIComponent(payload.project));
@@ -1827,9 +1973,29 @@ $("new").onclick = () => {
     if (!project || pending || changing) return;
     drafts.direct = "";
     remember(draftKey("direct"), undefined);
+    remember(slot("direct"),undefined);
     showView("plan");
     showDocument("direct");
     $("task").focus();
+};
+$("copy-daily").onclick=async () => {
+    const target=runOptions;
+    try {
+        if (!await daily()) throw new Error("日常配置正在刷新，请稍后重试。");
+        if (!target || target!==runOptions || changing || !run ||
+            (run.status!=="PAUSED" && !run.recoverable_checkpoint)) return;
+        if (savedRevision!==settingsRevision) throw new Error("日常设置尚未保存。");
+        const next=structuredClone(target);
+        for (const role of roleNames) {
+            const {model,effort}=options.roles[role];
+            Object.assign(next.roles[role],{model,effort});
+            const error=blocks(next.roles[role]);
+            if (error) throw new Error(role+" · "+error);
+        }
+        runOptions=next;
+        showSettings();
+        showSaveStatus("已套用四角色模型和强度。启用状态、时限和额度不变，继续后生效。");
+    } catch (error) { $("settings-status").textContent="未套用 · "+error.message; }
 };
 $("edit-run-settings").onclick = () => {
     if (!run || (run.status !== "PAUSED" && !run.recoverable_checkpoint)) return;

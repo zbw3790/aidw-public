@@ -170,31 +170,102 @@ const Flow = (() => {
         return items.filter(item=>selected.every(([test,value])=>test(item,value)));
     }
 
+    function browseStep(id) {
+        if (!state.progress?.steps.some(step=>step.id===id)) return;
+        $("all-steps").hidePopover();
+        $("step-hint").hidden=true;
+        if (mode==="time") document.querySelector('[data-flow="steps"]').click();
+        clearFilters();
+        const group=getGroup(id);
+        folds.set(groupKey(id),true);
+        group.box.open=true;
+        chart();
+        const header=group.box.firstElementChild;
+        header.focus({preventScroll:true});
+        Monitor.browse(header);
+    }
+
     function routes() {
-        const output = $("step-progress"), progress = state.progress;
-        output.hidden=!progress;
-        if (!progress) return;
-        const signature = JSON.stringify([state.status,progress.current,progress.repair,progress.revision,
-            progress.steps.map(step=>[step.id,step.title,step.status,stepStatus(step,step.id)])]);
-        if (output.dataset.signature===signature) return;
-        const oldScroll = output.querySelector(".step-navigator")?.scrollLeft || 0;
-        const passed = progress.steps.filter(row=>row.status==="passed").length;
-        const bar = make("ol");
-        bar.className="step-navigator";
-        bar.setAttribute("aria-label","实际步骤路线");
-        for (const row of progress.steps) {
-            const item=make("li"), marker=make("span",row.status==="passed" ? "✓" : "●");
-            item.dataset.stepKey=row.id;
-            item.dataset.phase=row.id===progress.current ? "current" : row.status==="passed" ? "done" : "waiting";
-            if (item.dataset.phase==="current") item.setAttribute("aria-current","step");
-            marker.setAttribute("aria-hidden","true");
-            item.append(marker,make("strong",row.title),make("small",row.id+" · "+stepStatus(row,row.id)));
-            bar.append(item);
+        const output=$("step-progress"), progress=state.progress, list=$("all-steps");
+        const steps=progress?.steps || [];
+        output.hidden=!steps.length;
+        if (!steps.length) {
+            list.hidePopover();
+            output.dataset.signature="";
+            output.replaceChildren();
+            list.replaceChildren();
+            $("step-hint").hidden=true;
+            return;
         }
-        const caption=make("small","步骤 "+passed+"/"+progress.steps.length+" · 修订 "+progress.revision);
-        caption.className="step-route-summary";
-        output.replaceChildren(caption,bar);
-        bar.scrollLeft=oldScroll;
+        const width=output.clientWidth || innerWidth;
+        const count=Math.min(steps.length, Math.max(1,Math.min(6,Math.floor((width-124)/181))));
+        const signature=JSON.stringify([count,state.status,progress.current,progress.revision,
+            steps.map(step=>[step.id,step.title,stepStatus(step,step.id)])]);
+        if (output.dataset.signature===signature) return;
+        const focus=document.activeElement, inside=list.contains(focus), wasNode=output.contains(focus), scroll=list.scrollTop;
+        const passed=steps.filter(step=>step.status==="passed").length;
+        const index=steps.findIndex(step=>step.id===progress.current), current=steps[index];
+        const center=index<0 ? Math.min(passed,steps.length-1) : index;
+        const start=Math.min(steps.length-count,Math.max(0,center-Math.floor((count-1)/2)));
+        const summary=make("div"), meter=make("progress");
+        summary.className="route-overview";
+        meter.max=steps.length;
+        meter.value=passed;
+        meter.setAttribute("aria-label","通过步骤数");
+        const title=make("strong",current ? stepStatus(current,current.id)+"　"+current.title :
+            (state.status==="COMPLETED" ? "阶段已完成" : "等待下一步安排"));
+        title.title=title.textContent;
+        summary.append(make("span",passed+" / "+steps.length+" 步通过"),meter,title);
+        function node(step,position,full) {
+            const here=step===current, status=stepStatus(step,step.id);
+            const phase=step.status==="passed" ? "done" : here ? "current" : status==="待处置" ? "issue" : "waiting";
+            const mark=phase==="done" ? "✓" : status.includes("暂停") ? "Ⅱ" : status.includes("返修") ? "↻" :
+                status.includes("待处置") ? "!" : here ? "●" : "○";
+            const button=make("button"), label=(position+1)+" · "+step.title+" · "+status;
+            button.type="button";
+            button.className="route-node";
+            button.dataset.stepKey=step.id;
+            button.dataset.phase=phase;
+            button.setAttribute("aria-label",label);
+            if (here) button.setAttribute("aria-current","step");
+            button.append(make("span",mark),make("strong",step.title));
+            if (full) button.append(make("small",status));
+            else {
+                button.title=label;
+                const hint=$("step-hint");
+                button.onfocus=button.onmouseenter=()=>{
+                    hint.textContent=label;
+                    hint.style.top=(output.getBoundingClientRect().bottom+3)+"px";
+                    hint.style.left=output.getBoundingClientRect().left+"px";
+                    hint.hidden=false;
+                };
+                button.onblur=button.onmouseleave=()=>{hint.hidden=true;};
+                button.onkeydown=e=>{if (e.key==="Escape") hint.hidden=true;};
+            }
+            button.onclick=()=>browseStep(step.id);
+            return button;
+        }
+        const bar=make("ol");
+        bar.className="step-navigator";
+        bar.setAttribute("aria-label","步骤导航");
+        steps.slice(start,start+count).forEach((step,i)=>{
+            const item=make("li"), button=node(step,start+i,false);
+            item.dataset.phase=button.dataset.phase;
+            item.append(button);
+            bar.append(item);
+        });
+        const all=make("button","全部 "+steps.length+" 步 ▾");
+        all.id="show-steps";
+        all.type="button";
+        all.popoverTargetElement=list;
+        $("step-hint").hidden=true;
+        output.replaceChildren(summary,bar,all);
+        list.replaceChildren(...steps.map((step,i)=>node(step,i,true)));
+        list.scrollTop=scroll;
+        if (inside || wasNode) {
+            const target=Array.from((inside ? list : bar).querySelectorAll("button")).find(b=>b.dataset.stepKey===focus.dataset.stepKey);
+            (target || all).focus({preventScroll:true});
+        }
         output.dataset.signature=signature;
     }
 
@@ -202,6 +273,7 @@ const Flow = (() => {
         if (!step) return id ? "历史步骤" : "未归属";
         if (step.status==="passed") return "已通过";
         const blocked = state.progress?.issues?.some(issue=>issue.step===id && !issue.closed_by);
+        if (id===state.progress.current && ["FAILED","STOPPED","CANCELLED"].includes(state.status)) return "已中止";
         if (id===state.progress.current) return state.status==="PAUSED" ? "当前 · 已暂停" :
             state.progress.repair ? "当前 · 返修 "+state.progress.repair : blocked ? "当前 · 待处置" : "当前步骤";
         return blocked ? "待处置" : "待执行";
@@ -262,6 +334,7 @@ const Flow = (() => {
                     "（"+stats.samples+"/"+stats.turns+"）",stats.repairs ? stats.repairs+" 次返修" : "",
                 stats.roles.join(" / ")].filter(Boolean).join(" · "));
             group.items=shown.get(id) || [];
+            updateText(group.empty,items.length ? "暂无符合筛选条件的记录。" : "计划步骤 · 尚未执行，无工种记录。");
             group.step.hidden=!step;
             if (step) updateText(group.step.querySelector(".result-text"),[
                 "目标 "+(step.goal || step.title),"验收 "+(step.acceptance || "未记录"),
@@ -548,6 +621,14 @@ const Flow = (() => {
         };
         $("flow-search").oninput=$("flow-role").onchange=$("flow-state").onchange=chart;
         $("flow-clear").onclick=()=>{ clearFilters(); chart(); };
+        new ResizeObserver(()=>{ if (state && $("step-progress").clientWidth) routes(); }).observe($("step-progress"));
+        $("all-steps").addEventListener("toggle",event=>{
+            if (event.newState==="open") {
+                const target=event.target.querySelector('[aria-current]') || event.target.firstElementChild;
+                target?.focus({preventScroll:true});
+                target?.scrollIntoView({block:"center"});
+            }
+        });
         $("flow-current").onclick=$("return-live").onclick=locate;
         $("flow-filters").addEventListener("beforetoggle",event=>{
             if (event.newState==="open") {
