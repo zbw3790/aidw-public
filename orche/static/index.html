@@ -229,7 +229,7 @@
                 <div><span title="实际开发时长，排除暂停和中断等待">总耗时</span><strong id="total-time">—</strong><small id="clock-scope"></small></div>
                 <div id="eta-box" tabindex="0"><span>预计剩余</span><strong id="eta-time">估算中</strong><small id="eta-note"></small></div>
                 <div><span>当前步骤耗时</span><strong id="step-time">—</strong><small id="step-clock-title"></small></div>
-                <div><span>当前 Agent 耗时</span><strong id="agent-time">—</strong><small id="agent-role">待开始</small></div>
+                <div id="agent-box" tabindex="0"><span>当前 Agent 耗时</span><strong id="agent-time">—</strong><small id="agent-role">待开始</small></div>
               </div>
               <div class="run-controls"><button id="pause" type="button" disabled>检查点暂停</button><button id="stop" type="button" disabled>停止</button><button id="resume" type="button" disabled>继续</button></div>
             </div>
@@ -238,6 +238,8 @@
             <div id="step-hint" role="tooltip" hidden></div>
             <div id="flow-controls" class="flow-controls">
               <div class="segmented" aria-label="工作流视图"><button type="button" data-flow="steps" aria-pressed="true">按步骤</button><button type="button" data-flow="lanes">Agent 泳道</button><button type="button" data-flow="time">执行时间线</button></div>
+              <button type="button" id="watch-button" popovertarget="watch-history">Observer · 休眠</button>
+              <div id="watch-history" class="compact-pop" popover="auto" aria-label="独立观察与并行时间线" tabindex="0"></div>
               <button type="button" id="role-compare" popovertarget="model-map">模型对照</button>
               <div id="model-map" class="compact-pop" popover="auto"></div>
               <button id="flow-filter-toggle" type="button" popovertarget="flow-filters">筛选</button>
@@ -297,7 +299,7 @@
           <label>事件范围 <select id="diagnostic-scope"><option value="system">全局</option><option value="project">当前工程</option><option value="run">指定 Run</option></select></label>
           <label>Run <select id="diagnostic-run" disabled></select></label>
           <label>级别 <select name="level"><option value="">全部</option><option>INFO</option><option>WARNING</option><option>ERROR</option><option>CRITICAL</option></select></label>
-          <label>角色 <select name="role"><option value="">全部</option><option value="discussion">Discussion</option><option value="plan">Planner</option><option value="replan">Planner 更新</option><option value="accept">Planner 验收</option><option value="develop">Developer</option><option value="review">Reviewer</option><option value="test">Tester</option></select></label>
+          <label>角色 <select name="role"><option value="">全部</option><option value="discussion">Discussion</option><option value="plan">Planner</option><option value="replan">Planner 更新</option><option value="accept">Planner 验收</option><option value="develop">Developer</option><option value="review">Reviewer</option><option value="test">Tester</option><option value="observer">Observer</option></select></label>
           <label>模块 <input name="module" placeholder="例如 native" maxlength="40"></label>
           <label>回合 <input name="turn" type="number" min="1"></label>
           <label>关键词 <input name="q" maxlength="180"></label>
@@ -319,7 +321,7 @@
         <details id="network-settings"><summary>原生执行与联网探针</summary>
           <p class="note">新派发统一请求联网，文件沙箱仍由 Codex 管理。探针仅核查同角色能力。</p>
           <div class="diagnostic-filters">
-            <label>诊断角色 <select id="network-role"><option value="discussion">Discussion</option><option value="plan">Planner</option><option value="develop" selected>Developer</option><option value="review">Reviewer</option><option value="test">Tester</option></select></label>
+            <label>诊断角色 <select id="network-role"><option value="discussion">Discussion</option><option value="plan">Planner</option><option value="develop" selected>Developer</option><option value="review">Reviewer</option><option value="test">Tester</option><option value="observer">Observer</option></select></label>
             <label>诊断范围 <select id="network-scope"><option value="project">所选工程</option><option value="run">所选 Run</option></select></label>
             <label>附加官方 HTTPS 地址 <input id="network-url" type="url" maxlength="2048" autocomplete="off" spellcheck="false"></label>
           </div>

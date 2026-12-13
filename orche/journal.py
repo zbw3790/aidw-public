@@ -186,6 +186,11 @@ class Journal:
         return durable(state, self.location(state["id"])) | {"live": False}
 
     def save(self, state):
+        if state["status"]=="PAUSED" and state.get("session"):
+            pauses=state.setdefault("pause_events",[])
+            if not pauses or pauses[-1]["session"]!=state["session"]:
+                pauses.append(dict(session=state["session"],at=state.get("updated_at"),turn=state["turns"],
+                                   source=state.get("pause_source","planner")))
         clock = self.clocks.get(state["id"])
         if clock and state["status"] != "RUNNING":
             state["active_time"] = clock.settle()

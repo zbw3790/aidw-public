@@ -13,7 +13,7 @@ from orche.journal import RunError
 from orche.native import NativeCodex
 from orche.runtime import VERSION
 from orche.service import Service
-from orche.settings import DEFAULTS, LIMITS, catalog_default, check_model, model_settings, validate
+from orche.settings import ROLE_NAMES, DEFAULTS, LIMITS, catalog_default, check_model, model_settings, validate
 from orche.workflow import ROLES, WorkerFailure, response, schema
 
 
@@ -35,7 +35,7 @@ def adjust(baseline, args):
         if not roles and effort:
             if not options.get("model"):
                 raise RunError("为旧运行指定推理强度时，请同时指定模型。")
-            roles = {role: model_settings(options["model"], "medium") for role in set(ROLES.values())}
+            roles = {role: model_settings(options["model"], "medium") for role in ROLE_NAMES}
         if roles:
             options["roles"] = {role: row | ({"model": model} if model else {}) |
                                 ({"effort": effort} if effort else {}) for role, row in roles.items()}
@@ -44,8 +44,9 @@ def adjust(baseline, args):
 
 def progress(state):
     options = state["options"]
-    print(f"{ROLES[state['stage']]}  回合 {state['turns']}/{options['turns']}  "
-          f"返修 {state['repairs']}/{options['repairs']}", flush=True)
+    count = len(state.get("observations", []))
+    print(f"{ROLES[state['stage']]}  共享 {state['turns']+count}/{options['turns']}  "
+          f"观察 {count}  业务返修 {state['repairs']}", flush=True)
 
 
 def show(data):
@@ -131,7 +132,7 @@ def main(argv=None, *, state_root=None, worker_factory=NativeCodex):
             options = validate(adjust(service.settings()["options"], args), allow_incomplete=True)
             if "roles" not in options:
                 entry = catalog_default(service.catalog(args.project)["models"], args.model)
-                options["roles"] = {role: entry.copy() for role in set(ROLES.values())}
+                options["roles"] = {role: entry.copy() for role in ROLE_NAMES}
             task = args.task if args.task_file is None else args.task_file.read_bytes().decode("utf-8-sig")
             state = service.start(args.project, task, options, args.isolated, plan=args.plan, notify=progress,
                                   started=lambda state: print(f"已登记运行 {state['id']}  工程 {state['workspace']}",

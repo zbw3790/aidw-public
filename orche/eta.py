@@ -3,7 +3,7 @@ from collections import Counter, defaultdict
 from itertools import islice
 import json
 from math import isfinite
-from statistics import median
+from statistics import median, quantiles
 from threading import Lock, Thread
 from time import monotonic
 
@@ -22,11 +22,13 @@ def samples(run):
         if not number or number in seen or not role:
             continue
         seen.add(number)
-        seconds = (h.get("finished_at") or 0) - (h.get("started_at") or 0)
-        if h.get("started_at") and 0 < seconds <= 86400 and isfinite(seconds):
+        seconds = h.get("active_seconds")
+        if seconds is None and h.get("started_at") and h.get("finished_at"):
+            seconds = h["finished_at"] - h["started_at"]
+        if isinstance(seconds, (float, int)) and 0 < seconds and isfinite(seconds):
             model = h.get("model") or {}
             key = (model.get("requested"), model.get("requested_effort")) if model.get("requested") else (
-                model.get("selected"), model.get("effort"))
+                None, None)
             turns.append((role, key, seconds))
         step = h.get("step_id")
         if step:
@@ -36,6 +38,14 @@ def samples(run):
             if accepted and groups.get(accepted):
                 closed.append(groups.pop(accepted))
     return turns, closed, groups
+
+
+def band(values):
+    """An empirical spread, not a confidence interval."""
+    if len(values) < 5:
+        return min(values), max(values)
+    cuts = quantiles(values, n=5, method="inclusive")
+    return cuts[0], cuts[-1]
 
 
 def estimate(state, pool=()):
@@ -51,55 +61,76 @@ def estimate(state, pool=()):
     for ident, path, history, demands in pool:
         if ident != state["id"]:
             (same if path == state["project"] else other).append((history, demands))
-    # Never charge time already spent on a currently open step twice.
+    # Fill sparse histories in locality order. Pool entries are newest first.
     scope = "本阶段"
-    local = set(role for role, _, _ in turns)
     for source, rows in [("同工程", same), ("跨工程", other)]:
-        if not rows:
-            continue
-        if len(closed) >= 6 and len(local) == 4:
-            break
-        scope = source
         for history, demands in rows:
-            turns = history + turns
-            closed = demands + closed
-            local.update(r for r, _, _ in history)
-    if not closed or not turns:
+            if len(closed) >= 6 and len(turns) >= 12:
+                break
+            if history and demands:
+                scope = source
+                turns = history + turns
+                closed = demands + closed
+    if not closed or len(turns) < 2:
         return None
     demand = closed[-32:]
     enabled = state["options"].get("roles", {})
     pending = state.get("pending") or {}
-    current = progress.get("current")
+    current = pending.get("step_id") or progress.get("current")
     next_role = ROLES.get(pending.get("stage") or state.get("stage"))
-    exact = total = 0
-    seconds = live = 0
-    for role in set(ROLES.values()):
-        option = enabled.get(role, {})
-        if not option.get("enabled", True) and role != next_role:
-            continue
-        expected = sum(c[role] for c in demand) / len(demand)
-        count = sum(max(0, expected - used[step][role]) for step in remaining)
-        if role == next_role:
-            # A committed next assignment is stronger than the empirical mean.
-            count += max(0, 1 - (max(0, expected-used[current][role]) if current in remaining else 0))
-        if not count:
-            continue
-        preferred = (option.get("model"), option.get("effort"))
-        values = [t for r, k, t in turns if r == role]
-        matched = [t for r, k, t in turns if r == role and k == preferred and all(k)]
-        fallback = values or [t for _, _, t in turns]
-        weight = min(1, len(matched)/4)
-        typical = median(fallback[-40:])*(1-weight) + median((matched or fallback)[-24:])*weight
-        seconds += count * typical
-        if pending and role == next_role:
-            live = typical
-        exact += count * weight
-        total += count
-    if not seconds or not isfinite(seconds):
+    if pending and (not next_role or state["status"] != "RUNNING" or state.get("recoverable_checkpoint")):
         return None
-    return {"seconds":round(seconds,2), "live":round(live,2), "steps":len(demand),
-            "samples":len(turns), "local":here, "scope":scope,
-            "confidence":"低" if len(demand)<6 or exact < total*.75 or scope=="跨工程" else "中"}
+
+    # Replay each accepted step's role mix against unpaid work. Reserve the
+    # committed assignment exactly once. In-flight time is conditional in the UI.
+    low, high = [0.0]*len(demand), [0.0]*len(demand)
+    center, live, durations = 0, 0, []
+    weak = len(demand) < 6 or scope == "跨工程"
+    for role in sorted(set(ROLES.values())):
+        option = enabled.get(role, {})
+        committed = role == next_role
+        if not option.get("enabled", True) and not committed:
+            continue
+        counts = [sum(max(0, mix[role] - used[step][role] - int(committed and step == current))
+                      for step in remaining) for mix in demand]
+        if not committed and not any(counts):
+            continue
+        values = [(key, t) for r, key, t in turns if r == role]
+        def comparable(key):
+            matched = [t for k,t in values if k == key and all(key)]
+            if len(matched) >= 4:
+                return matched[-24:], True
+            return [t for _, t in values[-40:]], False
+
+        times, exact = comparable((option.get("model"), option.get("effort")))
+        weak |= not exact
+        if not times:
+            times = [t for _, _, t in turns[-40:]]
+        if committed and pending:
+            request = pending.get("model") or {}
+            durations, live_exact = comparable((request.get("requested"), request.get("requested_effort")))
+            if len(durations) < 2:
+                return None
+            weak |= not live_exact
+            live = median(durations)
+        elif committed:
+            counts = [x + 1 for x in counts]
+        lo, hi = band(times)
+        # Trim extreme step demand only when there are enough observations.
+        trim = len(counts)//10
+        typical = sorted(counts)[trim:len(counts)-trim]
+        center += sum(typical) / len(typical) * median(times)
+        for i, count in enumerate(counts):
+            low[i] += count * lo
+            high[i] += count * hi
+
+    lower = min(center, band(low)[0])
+    upper = max(center, band(high)[1])
+    if not all(isfinite(x) for x in (lower, upper, center+live)) or center+live <= 0:
+        return None
+    return {"seconds":round(center+live,2), "live":live, "durations":sorted(durations),
+            "future":[lower, upper], "steps":len(demand), "samples":len(turns),
+            "local":here, "scope":scope, "confidence":"低" if weak else "中"}
 
 
 class History:

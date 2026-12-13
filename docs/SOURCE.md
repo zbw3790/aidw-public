@@ -1,39 +1,19 @@
-# AIDW Orchestrator v0.6.1 · Source identity
+# AIDW Orchestrator · [v0.7.0](https://github.com/zbw3790/aidw-public/tree/v0.7.0)
 
-The stable source tag is [v0.6.1](https://github.com/zbw3790/aidw-public/tree/v0.6.1). Check the tag against the remote repository to identify the published commit. The running workbench reports product `v0.6.1` and build `v0.6.1-rc.1`. These labels refer to the same accepted build.
+Stable source tag `v0.7.0` maps to accepted build `v0.7.0-rc.2`. The formal product release remains v0.1.
 
 | Runtime | SHA-256 |
 | --- | --- |
-| Accepted internal candidate | `sha256:ddc245a87693f5bb16e26843317f4ff08473923dd3bbc7a8aa15660d7ea49a78` |
-| Stable tag `v0.6.1` (original English homepage) | `sha256:81653bd4c560c532e1b84605b7e87e60f3a6c7481f2006be9f37efecaf9d8f9c` |
-| `main` at this license and language update | `sha256:f9318b14888bff20c5330b9b7dbba6d3438d951ea4935407d94489da57778bbb` |
+| Internal frozen build | `20693771986a1d592fd4e9495d9bb2f5538e2f9b630b6e1cf2af84a1f1051158` |
+| Public checkout | `f565885e7fb85ae515f4df4548bd4a702416e1c407a2c96e43adb9f657e88b7e` |
+| Previous v0.6.1 tag | `81653bd4c560c532e1b84605b7e87e60f3a6c7481f2006be9f37efecaf9d8f9c` |
 
-## Which copy to use
+Run `orche.runtime.build()` from the repository root to identify the runtime. The digest hashes the compact, sorted UTF-8 JSON mapping of 67 relative paths to their SHA-256 values. The [Chinese homepage](../README.md) changes the digest. All 66 remaining entries match the internal build byte for byte. Use the tag's Git tree to verify other files, including the [English edition](../README.en.md), [compatibility link](../README.zh-CN.md) and [guide](AIDW-Development-Method-and-Project-Onboarding-v0.7.0.md).
 
-Use the `main` commit containing this update to obtain the [license file](../LICENSE) and the [Simplified Chinese homepage](../README.md). The [English README](../README.en.md) has its own path. The [former Chinese path](../README.zh-CN.md) remains a link for earlier readers.
+## Scope
 
-The original [tagged commit](https://github.com/zbw3790/aidw-public/commit/4761f81d6c42544b6fd2e9d5a805b386f2e4ef9c) predates the license file. The present Apache-2.0 grant covers the AIDW-owned public source, documentation and examples that AIDW has the right to license here, including the corresponding original materials in that tag. The tag itself is unchanged. See the grant in either README for scope and redistribution. No blanket statement is made for other historical snapshots.
+Windows checks on the public bytes use a clean path with spaces and Chinese characters, an isolated data root, the portable launcher, HTTP identity, exit checks, Edge and deterministic fixtures with real local processes. No model generation. The screenshot shows the earlier synthetic v0.5.0 UI.
 
-## Why the hashes differ
+The internal build's isolated Windows V10 check used Codex CLI 0.177.3 and three live calls. Developer and Observer overlapped by 7.849 s. Planner adopted the finding, rechecked and completed that run. Only the test lowered the initial soft trigger to 8 seconds. Fault scenarios used deterministic fixtures. Provider routing, other machines and accounts, sustained gains, live model use from this public checkout and ETA calibration remain unverified. Escaped Windows paths can hide structured access evidence. Inspect raw tool output. The root cause of a prior write denial remains unknown.
 
-The [runtime](../orche/runtime.py) hashes 63 files. The portable Windows launcher, Python entry point, all top-level Python modules in `orche/` and all files directly under `orche/static/` match the accepted build byte for byte. Only the root `README.md` varies across these three identities. The other 62 inputs are byte-identical. The documentation and licensing change does not create a new executable build.
-
-For each file, compute SHA-256 over its exact bytes. Map each relative path (forward slashes) to its lowercase hexadecimal digest. Serialize the map as UTF-8 JSON with sorted keys and no whitespace between tokens, then hash those bytes. The checkout preserves file bytes through `.gitattributes`. Reproduce the identity from the source root without starting a run.
-
-```powershell
-python -B -c "from orche.runtime import build; print(build())"
-```
-
-The new guide updates model selection, navigation, estimated active time and CLI compatibility. The [previous edition](AIDW-Development-Method-and-Project-Onboarding-v0.6.0.md) is preserved unchanged.
-
-The Git tree additionally covers `LICENSE`, `README.en.md`, the compatibility page `README.zh-CN.md`, [complete Chinese onboarding guide](AIDW-Development-Method-and-Project-Onboarding-v0.6.1.md), this page, the v0.5.0 synthetic screenshot, [measurement example](../examples/measurements/README.md) and Git metadata files. These files do not change the runtime hash.
-
-## Verification scope
-
-This update checks the runtime digest, isolated Windows startup, loopback HTTP identity, clean shutdown and port release without model generation. It does not repeat the full development tests.
-
-The earlier v0.6.1 tag packaging check used a clean local checkout, Windows, Edge, Python and Codex CLI 0.177.3 under one Windows user. It checks isolated startup and restart, role settings, a plan package and the sample. Deterministic proposals and real local commands exercise rejection, correction, incremental planning, repair, checkpoint continuation and delivery. The v0.6.1 checks include model inheritance, checkpoint choices, step navigation, statistical estimates and request display. They make no model generation requests. A separate earlier internal maintenance probe exercised GPT-6.3 Astra High for one basic Planner turn. CLI configuration flags are deprecated. Model access, routing and Persistent support depend on the account and client.
-
-Independent-machine portability, other accounts, real-model results and token savings are unverified here. Git index diagnostics cannot guarantee write access. Back up the project and matching data before switching versions. An older controller may not understand newer run state.
-
-This independent project is unaffiliated with OpenAI. The license is Apache-2.0. This update creates no new tag or GitHub Release. The separately recorded product release remains v0.1. Third-party terms still apply.
+The [Apache-2.0 license](../LICENSE) covers material the project is entitled to license. The original [v0.6.1 tag](https://github.com/zbw3790/aidw-public/tree/v0.6.1) lacks a LICENSE file. Its corresponding eligible content was licensed in the subsequent [license update](https://github.com/zbw3790/aidw-public/commit/f3c0148cdd26182265c1744ee0b50b4517d5a33c). No historical tag was moved. Third-party terms remain in effect.

@@ -39,6 +39,8 @@ def backend_rows(state):
     pending = state.get("pending")
     if pending:
         history[pending["turn"]].append(pending)
+    for item in state.get("observations", []):
+        history["observer/" + item["id"]].append(item | {"outcome": "completed" if item["status"] == "judged" else item["status"]})
     result = []
     for row in run_rows(state):
         versions = history.get(row["id"], [])
@@ -144,7 +146,7 @@ class Analytics:
                  "status":state["status"], "stage":state["stage"], "created_at":state.get("created_at"),
                  "updated_at":state.get("updated_at"),"preceding":preceding,
                  "sources":[short(row.get("name"),100) for row in stage_sources[:4]],
-                 "turns":state["turns"], "repairs":state["repairs"],
+                 "turns":state["turns"]+len(state.get("observations", [])), "main_turns":state["turns"], "repairs":state["repairs"],
                  "current_step":assigned, "revision":progress.get("revision"),"steps":len(steps),
                  "passed_steps":sum(row.get("status") == "passed" for row in steps),
                  "verdict":short(planner.get("verdict"),35), "outcome":short(planner.get("summary"),460),

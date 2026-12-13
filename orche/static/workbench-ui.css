@@ -217,9 +217,9 @@ dialog::backdrop { background:#080e19b8; }
 .run-heading :is(#run-identity,.metrics) { display:inline-block; margin:2px 8px 0 0; padding:0; }
 .run-overview .run-controls { margin:0; justify-content:flex-end; gap:4px; }
 .run-overview button,.flow-controls button { min-height:30px; padding:3px 8px; }
-.run-clocks { margin:0; display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:5px; }
+.run-clocks { margin:0; display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.18fr) minmax(0,1fr) minmax(0,1.12fr); gap:4px; min-width:0; }
 .run-clocks > div { min-width:0; padding:3px 7px; background:var(--raised); border:1px solid var(--edge); border-radius:7px;
-    display:grid; grid-template-columns:auto minmax(0,1fr); gap:1px 5px; align-items:baseline; line-height:1.18; }
+    display:grid; grid-template-columns:minmax(0,1fr); gap:2px; align-content:start; text-align:left; line-height:1.2; }
 .run-clocks span { grid-column:1/-1; }
 .run-clocks :is(span,small) { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .run-clocks strong { font-variant-numeric:tabular-nums; margin:0; }
@@ -415,14 +415,9 @@ dialog::backdrop { background:#080e19b8; }
 /* Fixed workbench: outcome count, adjacent steps and live request are separate. */
 #monitor-controls { container-type:inline-size; }
 .run-overview { grid-template-columns:minmax(170px,1fr) minmax(715px,2fr) auto; gap:8px; }
-.run-clocks { grid-template-columns:1.1fr 1fr 1fr 2.4fr; gap:4px; }
-.run-clocks > div { grid-template-columns:minmax(0,1fr); align-content:center; }
-.run-clocks > div:last-child { grid-template-columns:auto minmax(0,1fr); }
-.run-clocks #agent-role { grid-column:1/-1; }
-.run-clocks > div:last-child span { grid-column:auto; }
-.run-clocks :is(#step-clock-title,#clock-scope:empty,#eta-note:empty) { display:none; }
-.run-clocks #eta-box { grid-template-columns:auto minmax(0,1fr); cursor:help; }
-#eta-time { color:var(--accent-text); white-space:nowrap; }
+.run-clocks strong {font-size:1.08rem; line-height:1.2; overflow-wrap:anywhere;}
+#eta-time {color:var(--accent-text);}
+#eta-box,#agent-box {cursor:help;position:relative;}
 .run-heading { line-height:1.3; }
 .run-heading #run-identity {display:none}
 .run-clocks #agent-role, #eta-note {color:var(--muted)}
@@ -462,10 +457,7 @@ dialog::backdrop { background:#080e19b8; }
 #stage-models {line-height:1.65;color:var(--accent-text);overflow-wrap:anywhere;}
 @container (max-width:1180px) {
     .run-overview { grid-template-columns:minmax(0,1fr) 62% auto; }
-    .run-clocks {grid-template-columns:1.1fr 1fr 1fr 2.45fr;}
     .run-clocks > div {padding-inline:4px;}
-    .run-clocks #eta-note {display:none;}
-    .run-clocks #eta-box {grid-template-columns:minmax(0,1fr);}
     .run-overview .run-controls {gap:3px;}
     .run-overview .run-controls button {padding-inline:5px;}
 }
@@ -475,9 +467,6 @@ dialog::backdrop { background:#080e19b8; }
     .run-clocks {grid-column:1/-1;grid-row:2;}
 }
 @container (max-width:565px) {
-    .run-clocks {grid-template-columns:repeat(3,minmax(0,1fr));}
-    .run-clocks > div:last-child {grid-template-columns:auto auto minmax(0,1fr); grid-column:1/-1;}
-    .run-clocks #agent-role {grid-column:auto;}
     .run-title-line .work-task {font-size:1.05rem;}
     .route-overview {flex-wrap:wrap;gap:3px 8px;}
     .run-overview {gap:3px;}
@@ -487,21 +476,17 @@ dialog::backdrop { background:#080e19b8; }
     .flow-controls > * {flex:none;}
 }
  
-.run-clocks #clock-scope {display:none;}
+
 #monitor-controls {padding-block:4px;}
 #monitor-controls .step-progress {margin:2px 0 4px;gap:2px 8px;}
-.run-clocks #agent-role {white-space:normal;overflow-wrap:anywhere;}
+
 #monitor-controls .run-controls button:disabled {opacity:.56;}
 .route-node:focus-visible {outline-offset:-3px;}
 .run-clocks strong {letter-spacing:-.025em;}
 @container (min-width:1001px) {
     #monitor-controls .run-heading #run-metrics {margin-right:0;}
 }
-@container (max-width:735px) {
-    .run-clocks {grid-template-columns:repeat(3,minmax(0,1fr));}
-    .run-clocks > div:last-child {grid-template-columns:auto auto minmax(0,1fr); grid-column:1/-1;}
-    .run-clocks #agent-role {grid-column:auto;}
-}
+
 @media (prefers-color-scheme:light) {
     :root {color-scheme:light;--bg:#edf2fa;--sidebar:#e5edf8;--panel:#fff;--raised:#f4f7fc;--field:#f6f9fe;--text:#18283f;
         --muted:#465973;--edge:#c7d4e4;--outline:#7c91aa;--accent-text:#064fb0;--accent-blend:#e0edff;--accent-edge:#85afe7;
@@ -513,16 +498,37 @@ dialog::backdrop { background:#080e19b8; }
     .markdown .code-block {background:var(--field);}
 }
 
-@container (min-width:736px) {
-    .run-clocks {grid-template-columns:minmax(120px,1.1fr) minmax(100px,1fr) minmax(110px,1fr) minmax(0,2.6fr);}
-    .run-clocks #eta-box {grid-template-columns:minmax(0,1fr);}
-    .run-clocks #eta-note {display:none;}
-    .run-clocks > div:last-child {grid-template-columns:minmax(0,1fr) auto;}
-    .run-clocks > div:last-child > span {grid-column:auto;}
-}
-#eta-box {position:relative;}
-#eta-box:is(:hover,:focus-visible)::after {content:attr(aria-label);position:absolute;z-index:10;top:100%;
-    width:min(310px,65vw);left:50%;transform:translateX(-50%);border:1px solid var(--edge);color:var(--text);
-    background:var(--raised);border-radius:7px;padding:9px;line-height:1.55;pointer-events:none;}
-#agent-role {line-height:1.3;}
+
 #monitor-controls .step-progress[hidden] {display:none;}
+
+#watch-button.observing { color:var(--success);border-color:var(--success-edge);background:var(--success-surface) }
+#watch-history { white-space:normal;right:3.5vw; width:min(490px,93vw);max-height:72dvh;overflow:auto;overflow-wrap:anywhere;padding:18px;line-height:1.5 }
+#watch-history section { margin-top:12px;padding:12px;background:var(--raised);border:1px solid var(--edge);border-radius:10px }
+#watch-history p { margin:6px 0 }
+#watch-history small { color:var(--muted) }
+.parallel-band { height:6px;background:var(--edge);border-radius:4px;margin:4px 0 8px;overflow:hidden }
+.parallel-band i {display:block;height:100%;min-width:2px;background:var(--accent);border-radius:4px}
+.parallel-band + small + .parallel-band i {background:var(--success)}
+
+/* Equal rhythm and predictable wrapping, regardless of the model ID. */
+.run-clocks small {color:var(--muted);line-height:1.25;}
+@container (max-width:630px) {
+    .run-clocks {grid-template-columns:repeat(2,minmax(0,1fr));}
+    .run-clocks small:not(#agent-role) {display:none;}
+}
+@media (max-height:590px) {
+    .run-clocks small {display:none;}
+    @container (max-width:630px) {
+        .run-clocks > div {grid-template-columns:auto minmax(0,1fr);column-gap:6px;align-items:baseline;}
+        .run-clocks span {grid-column:auto;}
+    }
+}
+:is(#eta-box,#agent-box):is(:hover,:focus-visible)::after {
+    content:attr(aria-label);position:absolute;z-index:10;top:100%;right:0;
+    width:min(310px,80vw);border:1px solid var(--edge);color:var(--text);
+    background:var(--raised);border-radius:7px;padding:9px;line-height:1.55;
+    pointer-events:none;overflow-wrap:anywhere;
+}
+@container (min-width:631px) {
+    #eta-box:is(:hover,:focus-visible)::after {right:auto;left:0;}
+}

@@ -249,11 +249,11 @@ def run(worker, workspace, prompt, schema, directory, options, launched):
         turn = result["turn"]["id"]
         metadata.update(turn=turn, turn_started=True)
         interrupted = False
-        deadline = start + options["timeout"]
+        deadline = None
         while terminal is None:
-            if not interrupted and (stop() or monotonic() >= deadline):
+            if not interrupted and stop():
                 interrupted = True
-                metadata["interrupt_reason"] = "stopped" if stop() else "timeout"
+                metadata["interrupt_reason"] = "stopped"
                 rpc.request("turn/interrupt", {"threadId": thread_id, "turnId": turn}, seconds=4, handler=receive)
                 metadata["interrupt_acknowledged"] = True
                 deadline = monotonic() + 4

@@ -12,8 +12,8 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 
 from .journal import project_key
 
-VERSION = "v0.6.1-rc.1"
-PRODUCT_VERSION = "v0.6.1"
+VERSION = "v0.7.0-rc.2"
+PRODUCT_VERSION = "v0.7.0"
 SOURCE = Path(__file__).resolve().parents[1]
 
 

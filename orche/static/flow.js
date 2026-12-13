@@ -82,7 +82,8 @@ const Flow = (() => {
 
     function entry(item) {
         let card = cards.get(item.key);
-        const key = JSON.stringify([item.record,state.status,state.recoverable_checkpoint,state.progress?.steps.find(row=>row.id===item.step)?.title]);
+        const parallel=(state.observations||[]).filter(o=>!item.event && o.target.turn===item.record.turn);
+        const key = JSON.stringify([item.record,parallel,state.status,state.recoverable_checkpoint,state.progress?.steps.find(row=>row.id===item.step)?.title]);
         if (!card) {
             const box = make("details");
             const summary = make("summary");
@@ -110,7 +111,7 @@ const Flow = (() => {
             const [,label] = Timeline.roles[record.stage] || ["","历史记录"];
             const action = event ? (record.outcome === "recovered" ? "恢复原回合 #"+(record.source_turn ?? record.turn) : "计划更新") :
                 actions[record.result?.action]?.[2] || (record.result?.action === "complete" ? "总体裁定" : label);
-            const caption = make("span",action);
+            const caption = make("span",action+(parallel.length?" · Observer ×"+parallel.length:""));
             caption.className="node-action";
             const tag = make("span",active ? "当前执行" : status);
             tag.className="node-status";
@@ -138,7 +139,9 @@ const Flow = (() => {
             card.relation = make("span");
             card.relation.className="node-relation";
             card.summary.append(card.relation);
-            card.text=[record.repair ? "返修 "+record.repair : "",recordText(record)].filter(Boolean).join("\n\n");
+            card.text=[record.repair ? "返修 "+record.repair : "",recordText(record),
+                ...parallel.map(o=>"Observer · "+(o.target.channel==="live"?"并行":"检查点")+" · "+o.status+
+                    " · "+(o.judgment?.reason||o.failure||"见观察记录"))].filter(Boolean).join("\n\n");
             card.signature=key;
             if (card.box.open) paintReceipt(card);
         }

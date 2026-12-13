@@ -7,9 +7,9 @@ from uuid import uuid4
 
 from .journal import RunError
 
-ROLE_NAMES = ("Planner", "Developer", "Reviewer", "Tester")
-DEFAULTS = {"turns": 16, "repairs": 2, "retries": 1, "timeout": 1800, "model": None}
-LIMITS = {"turns": (1, 120), "repairs": (0, 20), "retries": (0, 5), "timeout": (1, 14400)}
+ROLE_NAMES = ("Planner", "Developer", "Reviewer", "Tester", "Observer")
+DEFAULTS = {"turns": 16, "retries": 1, "model": None}
+LIMITS = {"turns": (1, 120), "retries": (0, 5)}
 MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}\Z")
 EFFORT = re.compile(r"[a-z][a-z0-9_-]{0,31}\Z")
 
@@ -31,23 +31,28 @@ def check_model(model, effort):
 
 
 def validate(options, *, turns=0, repairs=0, allow_incomplete=False):
-    if not isinstance(options, dict) or options.keys() - (DEFAULTS.keys() | {"roles", "discussion", "network"}):
+    if not isinstance(options, dict) or options.keys() - (DEFAULTS.keys() | {"roles", "discussion", "network", "timeout", "repairs"}):
         raise RunError("运行设置包含无效字段。")
     options = DEFAULTS | options
     for name, (minimum, maximum) in LIMITS.items():
         if type(options[name]) is not int or not minimum <= options[name] <= maximum:
             raise RunError(f"{name} 应在 {minimum} 至 {maximum} 之间。")
-    if options["turns"] < turns or options["repairs"] < repairs:
+    if options["turns"] < turns:
         raise RunError("新上限小于本运行的既有消费。")
     # Old clients may still send it. Its value never controls a new dispatch.
     options.pop("network", None)
     check_model(options["model"], None)
+    for name,lo in (("repairs",0),("timeout",1)):
+        if name in options and (type(options[name]) is not int or options[name]<lo):
+            raise RunError("历史运行参数格式错误。")
     if "discussion" in options:
         validate_selection("Discussion", options["discussion"], allow_incomplete=True)
     if "roles" in options:
         roles = options["roles"]
+        if isinstance(roles, dict) and set(roles) == set(ROLE_NAMES[:-1]) and isinstance(roles["Planner"], dict):
+            options["roles"] = roles = roles | {"Observer": roles["Planner"] | {"enabled": True, "timeout": None}}
         if not isinstance(roles, dict) or set(roles) != set(ROLE_NAMES):
-            raise RunError("请分别配置四个工种。")
+            raise RunError("请分别配置五个后台角色。")
         for role, row in roles.items():
             validate_selection(role, row, allow_incomplete=allow_incomplete)
     return options
@@ -61,14 +66,14 @@ def validate_selection(role, row, *, allow_incomplete=False):
                                             and (row["model"] is None or row["effort"] is None)):
         raise RunError(f"请明确指定 {role} 的模型、推理强度及启用状态。")
     timeout = row["timeout"]
-    if timeout is not None and (type(timeout) is not int or not 1 <= timeout <= LIMITS["timeout"][1]):
+    if timeout is not None and (type(timeout) is not int or timeout < 1):
         raise RunError(f"{role} 的回合时限无效。")
     return row
 
 
 def role_options(options, role):
     row = options.get("roles", {}).get(role, model_settings(options.get("model"), "medium"))
-    return options | row | {"timeout": row["timeout"] or options["timeout"]}
+    return options | row | {"timeout": None}
 
 
 def read_json(path, default):

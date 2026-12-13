@@ -341,6 +341,12 @@ def decision(state, raw):
             )
     result = {"progress": plan}
     if action in DISPATCH:
+        from .signals import digest
+        for block in state.get("blocks",{}).values():
+            if (block["step"]==target and block["stage"]==("develop" if action=="repair" else action)
+                    and block["revision"]==state.get("plan_revision",0) and block["repeat"]>=2
+                    and block["assignment"]==digest(raw["assignment"]) and not block.get("resolved_at")):
+                raise Invalid("REPEATED_BLOCK","assignment","同目标同操作持续受阻，改用独立步骤、先复验条件或明确暂停。",step_id=target)
         if not raw["assignment"].strip():
             raise Invalid(
                 "ASSIGNMENT_REQUIRED", "assignment", "缺失 assignment，请说明本次实际工作。", step_id=target
@@ -364,13 +370,6 @@ def decision(state, raw):
                 step_id=target,
                 references=defects[:32],
             )
-        if action == "repair" and state["repairs"] >= state["options"]["repairs"]:
-            return result | {
-                "status": "PAUSED",
-                "stage": "plan",
-                "pause_source": "repair_budget",
-                "note": "已达到业务返修上限。 " + raw["summary"],
-            }
         plan.update(
             current=target,
             assignment=raw["assignment"],

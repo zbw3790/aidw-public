@@ -12,7 +12,7 @@ from .network_probe import DEFAULT_URLS, PROXY_KEYS, host_for
 
 MODES = ("inherit", "online", "offline")
 WRITE_STAGES = {"develop", "test"}
-ROLES = ("discussion", "plan", "develop", "review", "test")
+ROLES = ("discussion", "plan", "develop", "review", "test", "observer")
 READ_PROFILE = "aidw-read-only-online"
 
 
@@ -210,6 +210,10 @@ def check(executable, version, stage, workspace, choice, env, stop, *, urls=DEFA
 def role_environment(stage, workspace, directory, *, create=False, managed=None):
     env = os.environ.copy()
     env.update(PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
+    if stage=="observer" and create:
+        temporary=directory/"observer-temp"
+        temporary.mkdir(exist_ok=True)
+        env.update(TEMP=str(temporary),TMP=str(temporary))
     if stage not in WRITE_STAGES:
         return workspace, env, ()
     if managed is not None:

@@ -11,6 +11,7 @@ Discussion 是在线热对话入口，用于查当前 Run、实现与测试证�
 用户确认目标后提交一份总体 PLAN.md 或直接任务。新 Run 无模式切换，简单任务和有界长程计划使用同一分步流程。
 Planner 根据真实工程分步、处理依赖、调整剩余计划、为当前步骤派发 Developer、按需派发独立 Reviewer/Tester，
 根据证据通过步骤、安排返修、复验或总体集成验证，再作总体验收。程序负责实际派发、记录、额度、文档和恢复。
+Observer 在长回合与重复异常时独立只读评估并交给 Planner，共享总回合。没有业务返修次数或工种工作时长硬上限。
 步骤通过后在同一 Run 自动推进。真正缺条件或任务目标改变需要用户决定。讨论与生成草稿本身不会改变后台；
 只有用户明确应用 PLAN_UPDATE.md，Planner 才会在安全检查点收到变更并评估已有成果。
 估计适用规模要看工程基础、成果边界、依赖、可验证性、原生工具权限、可用模型与实际运行设置。
@@ -36,6 +37,6 @@ def observed(service, project, worker, selection, run):
         if catalog else None,
         "本次讨论模型和强度": {key: selection[key] for key in ("model", "effort")},
         "用户保存的后台角色设置": configured.get("roles"),
-        "运行共享参数": {key: (run["options"] if run else configured).get(key) for key in ("turns", "repairs", "retries", "timeout")},
+        "运行共享参数": {key: (run["options"] if run else configured).get(key) for key in ("turns", "retries")},
         "状态说明": "目录与设置仅反映读取时所见。原生工具是否可执行、模型窗口和实际时长按实测，未知不推定。",
     }

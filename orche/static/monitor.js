@@ -201,6 +201,15 @@ const Monitor = (() => {
         const delta={ArrowUp:-40,ArrowDown:40,PageUp:-scroller.clientHeight*.88,PageDown:scroller.clientHeight*.88,
             Home:-scroller.scrollHeight,End:scroller.scrollHeight," ":scroller.clientHeight*.88};
         if (!(event.key in delta)) return;
+        const current=active();
+        if (visible && current && state?.mode===browsing && ["ArrowUp","ArrowDown"].includes(event.key)) {
+            const gap=target(current)-scroller.scrollTop;
+            if (Math.abs(gap)<=40 && gap*delta[event.key]>0) {
+                event.preventDefault();
+                jump(current);
+                return;
+            }
+        }
         manual(delta[event.key]*(event.shiftKey && event.key===" " ? -1 : 1));
         if (!event.target.matches(".swim-scroll") || ["Home","End"," "].includes(event.key)) return;
         event.preventDefault();

@@ -32,6 +32,8 @@ def observation(row, role, ident, model):
     started = row.get("invoked_at", row.get("started_at", row.get("at")))
     finished = row.get("invocation_finished_at", row.get("finished_at"))
     elapsed = round(finished - started, 3) if all(type(v) in {int, float} for v in (started, finished)) and finished >= started else None
+    if isinstance(row.get("active_seconds"),(float,int)):
+        elapsed=row["active_seconds"]
     return {"id": ident, "role": role, "status": row.get("outcome", row.get("status")),
             "model": model.get("requested") or model.get("selected") or row.get("model"),
             "started": started,
@@ -51,6 +53,11 @@ def run_rows(state):
     if pending := state.get("pending"):
         number = pending["turn"]
         rows.setdefault(number, observation(pending | {"status": "running"}, ROLES[pending["stage"]], number, pending.get("model", {})))
+    for record in state.get("observations", []):
+        key = "observer/" + record["id"]
+        rows[key] = observation(record, "Observer", key, record["model"])
+        if not record["model"].get("turn_started") and record["status"]!="judged" and not record["model"].get("cli_usage"):
+            rows[key]["model_state"] = "unconfirmed"
     return list(rows.values())
 
 

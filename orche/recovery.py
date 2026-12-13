@@ -22,6 +22,16 @@ def classify(event, kind=None):
     details = str(event.get("output") or event.get("message") or event.get("reason") or "").casefold()
     if not kind and event.get("kind") in {"agent_message", "item.started", "lifecycle.main_exit"}:
         return None
+    if not kind and event.get("kind")=="item.completed":
+        if event.get("exit_code")==0 or (event.get("exit_code")==1 and not details.strip()
+                and re.search(r"\brg(?:\.exe)?\b",str(event.get("command","")))):
+            return None
+        if "sharing violation" in details or "winerror 32" in details or "winerror 33" in details:
+            return "sharing"
+        if not "sandbox" in details and any(s in details for s in ("permission denied","access is denied","winerror 5","拒绝访问")):
+            return "file_access"
+        if "winerror 2]" in details or "winerror 3]" in details:
+            return "missing_path"
     if kind in {"stopped", "checkpoint", "stop", "turn_budget"}:
         return kind
     if kind in {"transient", "auth", "login", "rate_limit", "quota", "model_unavailable", "client_incompatible"}:

@@ -151,6 +151,8 @@ class Deliveries:
         seconds = measured["seconds"]
         elapsed = "未知" if seconds is None else f"{'至少 ' if measured['partial'] else ''}{seconds:.3f} 秒"
         heading = f"# {name} 阶段交付\n\n- 运行：`{state['id']}`\n- 阶段目标：{goal}\n- 工作区：{scope}\n"
+        if state.get("observations"):
+            documents["evidence/observer.json"] = json.dumps(state["observations"], ensure_ascii=False) + "\n"
         documents["evidence/active-time.json"] = json.dumps(measured, ensure_ascii=False) + "\n"
         if preceding := state.get("preceding_stage"):
             heading += f"- 前序运行：{preceding['id']}，独立副本：{preceding['isolated']}。\n"
@@ -180,7 +182,7 @@ class Deliveries:
             f"## 总体裁定与依据\n{conclusion}\n\n{basis}\n\n"
             f"## 实际步骤与规划来源\n{accepted}\n\n"
             f"## 工种记录与失败\n" + "\n".join(role_lines + (problems or ["- 未记录失败或待处置回执。"])) +
-            f"\n\n共享回合 {state['turns']}，业务返修 {state['repairs']}。实际开发时长 {elapsed}（含调度与结算，排除暂停），"
+            f"\n\n主回合 {state['turns']}，观察 {len(state.get('observations', []))}，共享回合 {state['turns']+len(state.get('observations', []))}，业务返修 {state['repairs']}。实际开发时长 {elapsed}（含调度与结算，排除暂停），"
             f"Agent 已记录累计用时 {shown(totals['seconds'])} 秒。计量覆盖与未知项见 [用量](evidence/usage.json)。"
             "\n\n[回合证据](evidence/turns.json)包含正式回执摘要、验证序号及实际退出码。"
             "Developer 自检与独立审查、独立测试分别记录。"

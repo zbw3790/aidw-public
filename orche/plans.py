@@ -68,6 +68,9 @@ def consume(journal, state):
         if "plan" in results or not state.get("previous_plan_results"):
             state["previous_plan_results"] = results
         state["results"] = {"develop": results["develop"]} if "develop" in results else {}
+    for record in state.get("observations",[]):
+        if record["status"]=="judged" and not record.get("handled"):
+            record.update(status="stale",discarded="plan_revision_changed")
     state.pop("correction", None)
     state.update(stage="replan", plan_revision=len(history), plan_updates=documents,
                  note="计划更新已交给 Planner。已完成工种与验收记录保留在原运行。")

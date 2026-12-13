@@ -239,7 +239,7 @@ class Discussions:
                     events.emit("discussion", fields.get("kind", "activity"), state=scope,
                                 data={"request": request, **fields})
 
-                opts = selection | {"timeout": selection["timeout"] or 300, "stop_requested": should_stop,
+                opts = selection | {"timeout": None, "stop_requested": should_stop,
                                     "event_sink": activity}
                 observed = capabilities.observed(self.service, project, worker, selection, run)
                 with TemporaryDirectory(prefix="call-", dir=folder) as temporary:

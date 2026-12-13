@@ -4,7 +4,7 @@ from pathlib import Path
 from time import time
 from uuid import uuid4
 
-from . import network, recovery, steps, proposal
+from . import network, recovery, steps, proposal, observer, signals, health
 from .journal import RunError
 from .knowledge import Knowledge, fact_rows, preview
 from .plans import consume
@@ -90,6 +90,17 @@ def schema(stage, *, include_knowledge=True, adaptive=False, skill_review=False)
 
 
 def response(stage, raw, *, state=None):
+    ids=(state or {}).get("pending") or {}
+    if ids.get("observed_ids"):
+        ack=raw.get("observer_reply") if isinstance(raw,dict) else None
+        if observer.invalid_reply(ack,ids["observed_ids"]):
+            raise proposal.ProposalError("OBSERVER_REQUIRED","observer_reply","逐项答复独立观察并给出实际理由。")
+        original={k:v for k,v in raw.items() if k!="observer_reply"}
+        return validate_result(stage,original,state=state) | {"observer_reply":ack}
+    return validate_result(stage,raw,state=state)
+
+
+def validate_result(stage, raw, *, state=None):
     if state and "progress" in state and stage in steps.PLANNER:
         judgments = raw.get("skill_decisions") if isinstance(raw, dict) else None
         if judgments is not None:
@@ -135,6 +146,10 @@ def prompt(state, *, command_log=None, network_context=None, skill_context=None,
         "实际执行步骤": steps.current_context(state, folder),
         "已绑定总体计划": state["task"],
     }
+    if "turns" in state and "turns" in state.get("options",{}):
+        material["运行资源"]={"主回合":state["turns"],"观察":len(state.get("observations",[])),
+                              "剩余共享回合":state["options"]["turns"]-signals.spent(state),
+                              "说明":"返修与观察均消耗共享额度。无业务时限或另设返修上限。"}
     if adaptive and stage == "develop":
         material["已绑定总体计划"] = str(folder / ("PLAN.md" if state.get("plan_document") else "run.json")) if folder else "运行账本"
     if adaptive and stage in steps.PLANNER:
@@ -327,13 +342,13 @@ def advance(state, output):
           and successful_checks(results["test"])):
         state.update(status="COMPLETED", note=output["summary"])
         state.pop("pause_source", None)
-    elif verdict == "changes" and state["repairs"] < state["options"]["repairs"]:
+    elif verdict == "changes":
         state["repairs"] += 1
         results["repair"] = {"decision": output, "review": results.pop("review", None), "test": results.pop("test", None)}
         results.pop("verification", None)
         state["stage"] = "develop"
     else:
-        note = "独立审查或测试尚未通过。" if verdict == "pass" else "已达到返修次数上限。"
+        note = "独立审查或测试尚未通过。"
         blocked = next((role for role in ("review", "test") if results.get(role, {}).get("verdict") == "blocked"), None)
         detail = results[blocked]["summary"] + " " if blocked else ""
         state.update(status="PAUSED", stage=blocked or stage, note=note + " " + detail + output["summary"],
@@ -353,6 +368,9 @@ def commit_result(journal, state, row, *, apply=True):
             submitted["patch"] = output["patch"]
         # Validate before mutating the ledger, even on a direct settlement replay.
         decision = steps.decision(state, submitted)
+    if apply and observer.detach(state,row):
+        apply=False
+    health.register(state,row)
     state["history"].append(row)
     state.update(pending=None, failures=0, note="", updated_at=time())
     if apply and "progress" in state:
@@ -542,8 +560,11 @@ def drive(journal, state, worker, notify=lambda state: None, started=lambda stat
 
 def _drive(journal, state, worker, notify, started, should_stop, network_context, fault_probe, clock):
     options = state["options"]
+    watch = observer.Supervisor(journal,state,worker,should_stop)
+    if not observer.ready(state,worker):
+        return pause(journal,state,"观察进程尚未确认退出，先核对原件。","observer_unknown")
     if prior := state["pending"]:
-        if (prior.get("exit_unverified") and not prior["process"]) or (
+        if prior.get("effect_unknown") or (prior.get("exit_unverified") and not prior["process"]) or (
             prior["process"] and not worker.quiescent(prior["process"])
         ):
             return pause(journal, state, "上次进程尚未确认退出，项目保持暂停。", "unverified_exit")
@@ -575,6 +596,12 @@ def _drive(journal, state, worker, notify, started, should_stop, network_context
     while state["status"] == "RUNNING":
         if stop_requested():
             return pause(journal, state, "已停止，可从当前阶段继续。", "stop")
+        if not pause_marker.exists():
+            watch.boundary()
+            if watch.unsafe:
+                return pause(journal,state,"观察进程退出未核实。","observer_unknown")
+            if stop_requested():
+                return pause(journal,state,"已停止。","stop")
         with journal.handoff(state["id"]):
             updated = not adaptive and consume(journal, state)
             if pause_marker.exists():
@@ -586,6 +613,8 @@ def _drive(journal, state, worker, notify, started, should_stop, network_context
                 if recover_result(journal, state, worker, plan_changed=updated):
                     continue
                 if prior:
+                    if prior.get("intervention_intent") or prior.get("effect_unknown"):
+                        return pause(journal,state,"中断干预未结算，先核实原操作与未决影响。","observer_unknown")
                     if not any(row["turn"] == prior["turn"] and row["outcome"] == "interrupted"
                                for row in state["history"]):
                         state["history"].append({**prior, "outcome": "interrupted"})
@@ -595,7 +624,7 @@ def _drive(journal, state, worker, notify, started, should_stop, network_context
                         state["stage"] = "plan"
             if adaptive:
                 consume(journal, state)
-            if state["turns"] >= options["turns"]:
+            if signals.spent(state) >= options["turns"]:
                 return pause(journal, state, "已达到共享回合上限。", "turn_budget")
             stage = state["stage"]
             selection = role_options(options, ROLES[stage])
@@ -648,6 +677,7 @@ def _drive(journal, state, worker, notify, started, should_stop, network_context
             journal.save(state)
             journal.events.emit("native", "process.started", state=state, data=identity)
 
+        watch.begin()
         observed_faults = {}
         git_events = []
         event_scope = {"project": state["project"], "id": state["id"], "pending": pending}
@@ -656,6 +686,7 @@ def _drive(journal, state, worker, notify, started, should_stop, network_context
                             isolated=state["isolated"], managed=managed)
 
         def activity(fields):
+            watch.event(fields)
             skills.activity(fields)
             kind = fields.get("kind", "activity")
             if diagnostic := recovery.git_observation(fields, pending):
@@ -664,6 +695,11 @@ def _drive(journal, state, worker, notify, started, should_stop, network_context
             evidence_id = journal.events.emit("native", kind, state=event_scope, data=fields,
                                                level="WARNING" if category else "INFO",
                                                origin="model" if kind == "agent_message" else "observed")
+            cause=health.capture(pending,fields,category,evidence_id)
+            if cause:
+                watch.recent["environment"]=cause
+                if category in {"file_access","sandbox_init","sharing","command_start"} and not watch.thread:
+                    watch.next=0
             if category:
                 prior_fault = observed_faults.get(category)
                 if category in recovery.NETWORK and prior_fault and (
@@ -704,6 +740,10 @@ def _drive(journal, state, worker, notify, started, should_stop, network_context
             material = prompt(state, command_log=str(directory / f"turn-{pending['turn']}.jsonl"),
                               network_context=network_context() if network_context else None,
                               skill_context=skill_context, workspace_context=workspace_context)
+            contract=schema(stage, adaptive=adaptive, skill_review=bool(review))
+            guidance=health.guide(state,stage)+observer.bind(state,pending,contract)
+            if guidance:
+                material=guidance+"\n"+material
             pending["skills_usage"] = skills.metrics(skill_context)
             pending["prompt_bytes"] = len(material.encode("utf-8"))
             journal.events.emit("workflow", "model.request", state=state, data={
@@ -713,14 +753,15 @@ def _drive(journal, state, worker, notify, started, should_stop, network_context
                               for item in state.get("attachment_materials", []) if isinstance(item, dict)]})
             phase = "worker"
             completion, commands = worker.run(stage, Path(state["workspace"]), material,
-                                              schema(stage, adaptive=adaptive, skill_review=bool(review)),
+                                              contract,
                                               directory, selection | {
-                                                  "stop_requested": stop_requested, "turn": pending["turn"],
+                                                  "stop_requested": lambda: stop_requested() or watch.tick(), "turn": pending["turn"],
                                                   "event_sink": activity,
                                                   "managed_environment": managed,
                                                   "skill_binding": bool(skills.session),
                                                   "attachment_materials": list(state.get("attachment_materials", [])) + skills.materials},
                                               launched)
+            watch.finish(pending)
             phase = "observed"
             save_faults()
             journal.events.emit("workflow", "model.response", state=state, data={
@@ -729,6 +770,7 @@ def _drive(journal, state, worker, notify, started, should_stop, network_context
             phase = "response"
             raw = response(stage, completion, state=state)
         except Exception as error:
+            watch.finish(pending)
             external = isinstance(error, WorkerFailure)
             invalid = isinstance(error, proposal.ProposalError)
             ordinary_format = not adaptive_planner and (invalid or isinstance(error, InvalidWorkerReply))
@@ -757,6 +799,29 @@ def _drive(journal, state, worker, notify, started, should_stop, network_context
             if technical and unconfirmed:
                 kind, technical, reason = "incomplete_work", False, "回合或清理影响尚未确认，不能自动纠正。"
             save_faults()
+            if watch.intervention and kind=="stopped" and not stop_requested():
+                intervention=watch.intervention
+                known=(safe and not watch.tools and not watch.active and not watch.gap and trace.get("cleanup_action")=="stopped"
+                       and all(trace.get(k) for k in ("job_empty_at","streams_drained_at","resources_released_at"))
+                       and not trace.get("close_error") and not trace.get("cancellation_gap"))
+                intervention["partial"]=health.inventory(state,directory,pending)
+                intervention["safe_exit"]=known
+                row={**pending,"outcome":"interrupted","finished_at":time(),
+                     "failure_kind":"observer_intervention","reason":intervention["judgment"]["reason"]}
+                state["history"].append(row)
+                if not known:
+                    pending["exit_unverified"]=True
+                    pending["effect_unknown"]=True
+                    return pause(journal,state,"干预后退出或副作用未核实，保全现场。","observer_unknown")
+                state.update(pending=None,stage="plan" if adaptive or stage=="plan" else "replan",
+                             note="已受控中止，先核对已有成果，避免重复执行。")
+                state.pop("correction",None)
+                journal.save(state)
+                if resources:
+                    journal.workspaces.settled(state,row)
+                continue
+            if watch.unsafe:
+                return pause(journal,state,"观察退出未核实。主回合故障已保全。","observer_unknown")
             if technical and safe:
                 with journal.handoff(state["id"]):
                     message = proposal.reject(state, pending, error,
@@ -807,9 +872,12 @@ def _drive(journal, state, worker, notify, started, should_stop, network_context
             journal.save(state)
             continue
         except KeyboardInterrupt:
+            watch.finish(pending)
             return pause(journal, state, "操作员中断。接续时核对原执行进程与工作区。")
         pending["model"].update(getattr(worker, "metadata", {}))
         stage_receipt(journal, state, pending, raw, commands)
+        if watch.unsafe:
+            return pause(journal,state,"观察进程退出未确认，主回执已保全。","observer_unknown")
         output = evidence_output(stage, raw, commands, pending["model"], journal, state, pending["turn"])
         with journal.handoff(state["id"]):
             if stop_requested():
@@ -835,6 +903,14 @@ def _drive(journal, state, worker, notify, started, should_stop, network_context
                 fault_probe(fault, lambda: stop_requested() or pause_marker.exists())
             if fault["repeat"] >= 2 and not recovery.resolution(
                     fault, recovery.expected_scope(journal, state, fault["role"], client)):
+                # Keep the original stop if every pending step depends on the blocked one.
+                available=health.alternatives(state,pending.get("step_id"))
+                if adaptive and state["stage"]=="plan" and pending.get("first_cause") and available:
+                    state["note"]="相同故障未解除。优先推进无依赖步骤，保留原阻断与复验要求。"
+                    journal.save(state)
+                    continue
+                if not stop_requested() and not pause_marker.exists():
+                    watch.boundary()
                 return pause(journal, state, "相同环境故障再次出现。请先在同角色环境复验，再从当前检查点继续。", "repeated_environment")
     return state
 

@@ -62,7 +62,7 @@ class Service:
     def settings(self):
         current = read_json(self.settings_path, None)
         if current is not None:
-            return current | {"options": {key: value for key, value in current["options"].items() if key != "network"}}
+            return current | {"options": validate(current["options"], allow_incomplete=True)}
         if not self.legacy_settings_path.exists():
             return {"options": DEFAULTS.copy(), "projects": []}
         with self.journal.project(self.legacy_settings_path, wait=True):
@@ -86,7 +86,7 @@ class Service:
     def save_settings(self, options):
         options = validate(options, allow_incomplete=True)
         if not {"roles", "discussion"} <= options.keys():
-            raise RunError("请提供五个角色的设置。")
+            raise RunError("请提供六个角色的设置。")
         with self.journal.project(self.legacy_settings_path, wait=True):
             settings = self._read_settings()
             settings["options"] = options
@@ -163,7 +163,7 @@ class Service:
                                   "status": status["status"], "readable": readable},
                      "summary": str(final.get("summary") or state.get("note") or "")[:1600]}
         previous = state["options"]
-        roles = previous.get("roles")
+        roles = validate(previous,allow_incomplete=True).get("roles")
         if roles is None and previous.get("model"):
             roles = {role: {key: role_options(previous, role)[key]
                             for key in ("model", "effort", "enabled", "timeout")} for role in ROLE_NAMES}
@@ -254,7 +254,7 @@ class Service:
                 started(state)
                 return state
             prior_options = state["options"]
-            options = validate(update(prior_options.copy()), turns=state["turns"], repairs=state["repairs"])
+            options = validate(update(prior_options.copy()), turns=state["turns"] + len(state.get("observations", [])), repairs=state["repairs"])
             if "network" in prior_options:
                 options["network"] = prior_options["network"]
             state["options"] = options
@@ -344,6 +344,10 @@ class Service:
 
     def record_probe(self, state, fault, result, scope):
         probe = recovery.set_probe(fault, result, scope)
+        if recovery.resolution(fault,scope):
+            for b in state.get("blocks",{}).values():
+                if b["event"] and b["event"]==fault.get("event") and b["stage"]==fault["role"]:
+                    b["resolved_at"]=probe["at"]
         self.store_fault(state, fault)
         self.journal.save(state)
         self.journal.events.emit("recovery", "fault.rechecked", state=state,
@@ -440,19 +444,23 @@ class Service:
             history = state.get("history", [])
             if state.get("pending"):
                 history = [*history, state["pending"]]
+            for obs in reversed(state.get("observations",[])):
+                if proof := obs.get("model",{}).get("network"):
+                    actual["observer"]={**proof,"observation":obs["id"]}
+                    break
             for row in reversed(history):
                 proof = (row.get("model") or {}).get("network")
                 if isinstance(proof, dict):
                     actual.setdefault(row["stage"], {**proof, "turn": row["turn"]})
         return {"requested": choice, "last_checks": rows, "actual_roles": actual,
-                "read_only_roles": ["Planner", "Reviewer", "Discussion"],
+                "read_only_roles": ["Planner", "Reviewer", "Discussion", "Observer"],
                 "historical_request": state["options"].get("network") if state else None,
                 "recovery": self.recovery_context(state, client)}
 
     def check_network(self, project, ident, choice, stage, extra, stop, *, target=None, target_method=None, recovery_scope=False):
         stage = network.role_stage(stage)
         if stage not in network.ROLES:
-            raise RunError("请选择五个有效角色之一。")
+            raise RunError("请选择六个有效角色之一。")
         project, state, workspace = self.network_scope(project, ident)
         choice = "default"
         urls = ([target] if target else [*network.DEFAULT_URLS, extra] if extra else network.DEFAULT_URLS)

@@ -62,6 +62,7 @@ class Events:
         self.model = None
         self.effort = None
         self.inflight = Counter()
+        self.other_tools=set()
         self.unmatched_completions = 0
         self.command_count = 0
         self.usage = None
@@ -102,6 +103,14 @@ class Events:
                     if isinstance(observed.get(key), str):
                         setattr(self, target, observed[key][:128])
         if kind in {"item.started", "item.completed"} and isinstance(item, dict):
+            if item.get("type") in {"mcp_tool_call","file_change","web_search","collab_tool_call"}:
+                key=(item.get("type"),str(item.get("id")))
+                if kind=="item.started":
+                    self.other_tools.add(key)
+                else:
+                    self.other_tools.discard(key)
+                if not (item.get("type")=="mcp_tool_call" and item.get("server")==MATERIAL_TOOL and item.get("tool")=="read_attachment"):
+                    self.activity(kind="tool."+kind,tool_id=item.get("id"),tool=item.get("type"),status=item.get("status"))
             if item.get("type") == "command_execution":
                 key = item.get("id")
                 if not isinstance(key, str) or not key:
@@ -221,7 +230,7 @@ class Output:
 
 
 def settle(process, outputs, events, seconds, stop, brokers, telemetry, activity):
-    work_deadline = monotonic() + seconds
+    # Work duration is a signal, never a reason to kill a healthy worker.
     exit_deadline = drain_deadline = cleanup_deadline = None
     action = None
     waited_for_command = False
@@ -254,9 +263,7 @@ def settle(process, outputs, events, seconds, stop, brokers, telemetry, activity
                     raise WorkerFailure("Job 已退出，输出管道仍未收尾。保留结果待核查。",
                                         safe_exit=True, kind="output_unverified")
                 elif not settled and (exit_code is None or (active and events.inflight)):
-                    if now >= work_deadline:
-                        action = "timeout"
-                    elif exit_deadline is not None and active:
+                    if exit_deadline is not None and active:
                         waited_for_command = True
                         if "business_wait_at" not in telemetry:
                             telemetry["business_wait_at"] = time()
@@ -282,9 +289,9 @@ def settle(process, outputs, events, seconds, stop, brokers, telemetry, activity
 
             if settled:
                 if action == "stopped" or stop():
+                    telemetry["cancellation_gap"]=bool(getattr(events,"other_tools",None) or events.inflight or events.unmatched_completions
+                        or outputs[0].truncated_protocol or outputs[0].truncated_activity)
                     raise WorkerFailure("已停止，受管进程和输出已收尾。", safe_exit=True, kind="stopped")
-                if action == "timeout":
-                    raise WorkerFailure("工种执行超时，受管进程已退出。", safe_exit=True, kind=action, retryable=True)
                 gap = {"unfinished_commands": sum(events.inflight.values()),
                        "unmatched_completions": events.unmatched_completions,
                        "truncated_activity": outputs[0].truncated_activity}
@@ -323,6 +330,9 @@ class NativeCodex:
     def __init__(self, executable, *, client=None):
         self.executable = str(Path(shutil.which(executable) or executable).resolve(strict=True))
         self.client = client
+
+    def independent_observer(self):
+        return NativeCodex(self.executable, client=self.client)
 
     def command(self, stage, workspace, schema_file, result_file, options):
         roots = options.get("managed_write_roots")
@@ -459,7 +469,7 @@ class NativeCodex:
         outputs = (Output(process.stdout, events.receive, image_event_limit=image_event_limit), Output(process.stderr, stderr))
         failure = None
         try:
-            code = settle(process, outputs, events, options["timeout"], stop_requested, self.broker_paths(), trace, activity)
+            code = settle(process, outputs, events, None, stop_requested, self.broker_paths(), trace, activity)
         except WorkerFailure as error:
             failure = error
             self.keep_unsettled(result_file, options.get("turn"))

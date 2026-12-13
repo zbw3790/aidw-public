@@ -186,7 +186,7 @@ class Telemetry:
         else:
             key_event = {"events": []}
         snapshot = {key: state.get(key) for key in ("id", "project", "workspace", "status", "stage", "turns", "repairs",
-                    "options", "pause_source", "note", "plan_revision", "plan_document", "progress", "pending")} if state else None
+                    "options", "pause_source", "note", "plan_revision", "plan_document", "progress", "pending", "pause_events", "observations", "blocks")} if state else None
         files = {"START_HERE.md": ("# AIDW 诊断快照\n\n"
                  "快照包含最多 150 条可用事件。事件与运行权威账本分开保存。"
                  "内容按模式脱敏并限长，分享前请核对预览。未收集完整工程、原始对话、账户配置或隐藏推理。"
