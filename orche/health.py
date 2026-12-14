@@ -43,7 +43,8 @@ def capture(pending,fields,category,event_id):
                tool=fields.get("tool_id"),code=fields.get("exit_code",fields.get("code")),
                command=scrub(command,360),detail=scrub(output or fields.get("message"),420))
     first["fingerprint"]=digest([first[k] for k in ("step","stage","category","code","command","detail")])
-    return pending.setdefault("first_cause",first)
+    pending.setdefault("first_cause",first)
+    return first
 
 
 def register(state,row):

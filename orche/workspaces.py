@@ -9,6 +9,7 @@ from time import monotonic, sleep, time
 from uuid import uuid4
 
 from .journal import RunError, lock, project_key
+from . import test_slots
 from .resource_tree import erase, inventory
 from .resource_lifecycle import ResourceLifecycle
 from .settings import read_json, write_json
@@ -106,7 +107,11 @@ class WorkspaceManager(ResourceLifecycle):
         root = self.check_root(Path(config["root"]) / self.root_name)
         if overlap(root, project):
             raise StorageBlocked("工程路径与工作数据根重叠。")
-        return {"root": str(root), "identity": identity(root), "profile": input_profile(project)}
+        profile = input_profile(project)
+        binding = {"root": str(root), "identity": identity(root), "profile": profile}
+        if slot := test_slots.contract(project, profile):
+            binding["slot"] = slot
+        return binding
 
     def conflicts(self, project):
         config = self.settings()
@@ -303,7 +308,7 @@ class WorkspaceManager(ResourceLifecycle):
             with self.rows(write=True) as rows:
                 for row in rows.values():
                     if (row["kind"] == kind and row["key"] == key and row["state"] == "AVAILABLE"
-                            and not row["retained"] and not row.get("release_intent")
+                            and not row["retained"] and not row.get("release_intent") and not row.get("slot_intent")
                             and row.get("reset_after", 0) <= time()
                             and self.reusable(row, state)):
                         try:
@@ -453,6 +458,8 @@ class WorkspaceManager(ResourceLifecycle):
         with self.rows(write=True) as rows:
             if not isinstance(ident, str) or ident not in rows or rows[ident]["state"] in {"RELEASED", "RELEASING"}:
                 raise StorageBlocked("资源未登记或已释放。")
+            if not value and rows[ident].get("slot_intent"):
+                raise StorageBlocked("该现场有持久交接凭据，不能通过普通取消固定操作解除保护。")
             rows[ident]["retained"] = value
         self.request_sweep()
 
@@ -500,5 +507,5 @@ class WorkspaceManager(ResourceLifecycle):
                 "legacy": "历史工作目录和外部工程输出按原位置保留。本页统计登记资源。",
                 "resources": [{key: row.get(key) for key in ("id", "root", "kind", "project", "run", "turn",
                       "state", "used_at", "note", "retained", "reuse", "release", "evidence", "measured",
-                      "volume_free_delta", "guard", "retry_at", "retry_count", "resolution")}
+                      "volume_free_delta", "guard", "retry_at", "retry_count", "resolution","slot_status","slot_receipt")}
                       for row in rows[-250:]], "scan": self.scan_state}

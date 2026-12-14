@@ -15,7 +15,6 @@ from uuid import uuid4
 from .journal import RunError
 from . import folder_picker
 from .attachments import IMAGE_TYPES, verify
-from .eta import History
 from .analytics import Analytics, date_bounds
 from .discussion_streams import DiscussionStreams
 from .knowledge import fact_rows
@@ -34,7 +33,6 @@ class Workbench(ThreadingHTTPServer):
         super().__init__(("127.0.0.1", port), Handler)
         self.service = service
         self.analytics = Analytics(service)
-        self.eta = History(service.journal.root)
         self.host = f"127.0.0.1:{self.server_port}"
         self.url = "http://" + self.host
         self.runtime = instance(self.url, service.journal.root)
@@ -115,7 +113,7 @@ class Workbench(ThreadingHTTPServer):
             {key: value for key, value in item.items() if key != "content"}
             for item in row["skill_observations"]]} if row.get("skill_observations") else row
             for row in state["history"]]
-        return {"run": state, "eta": self.eta.read(state), "activity": self.service.activity(state), "plan_updates": changes, "server_time": time(),
+        return {"run": state, "activity": self.service.activity(state), "plan_updates": changes, "server_time": time(),
                 "notifications": self.notifications.status, "usage": breakdown(run_rows(state)),
                 "stage_delivery": self.service.deliveries.status(state),
                 "active_time": self.service.journal.actual_time(state),

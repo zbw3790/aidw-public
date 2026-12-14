@@ -4,13 +4,13 @@
 
 **Autonomous engineering, from planning to delivery.**
 
-[简体中文](README.md) · [Apache-2.0](LICENSE) · [Development method & project onboarding (中文)](docs/AIDW-Development-Method-and-Project-Onboarding-v0.7.0.md) · [Download guide](https://raw.githubusercontent.com/zbw3790/aidw-public/v0.7.0/docs/AIDW-Development-Method-and-Project-Onboarding-v0.7.0.md) · [Example](examples/measurements/README.md) · [Source identity](docs/SOURCE.md)
+[简体中文](README.md) · [Apache-2.0](LICENSE) · [Development method & project onboarding (中文)](docs/AIDW-Development-Method-and-Project-Onboarding-v0.7.3.md) · [Download guide](https://raw.githubusercontent.com/zbw3790/aidw-public/v0.7.3/docs/AIDW-Development-Method-and-Project-Onboarding-v0.7.3.md) · [Example](examples/measurements/README.md) · [Source identity](docs/SOURCE.md)
 
 AIDW is a local Windows workbench for software projects that span many Codex turns. Bring a goal or a Markdown plan, watch the work unfold, and inspect the tests and decisions that led to each stage delivery. The workbench UI is in Simplified Chinese.
 
 ## Start a new project with an AI planning conversation
 
-1. Open the [full guide in Simplified Chinese](docs/AIDW-Development-Method-and-Project-Onboarding-v0.7.0.md). Choose **Download raw file** on GitHub, or open [Raw](https://raw.githubusercontent.com/zbw3790/aidw-public/v0.7.0/docs/AIDW-Development-Method-and-Project-Onboarding-v0.7.0.md) and save it as a `.md` file. The [v0.7.0 source ZIP](https://github.com/zbw3790/aidw-public/archive/refs/tags/v0.7.0.zip) also includes it under `docs/`.
+1. Open the [full guide in Simplified Chinese](docs/AIDW-Development-Method-and-Project-Onboarding-v0.7.3.md). Choose **Download raw file** on GitHub, or open [Raw](https://raw.githubusercontent.com/zbw3790/aidw-public/v0.7.3/docs/AIDW-Development-Method-and-Project-Onboarding-v0.7.3.md) and save it as a `.md` file. The [v0.7.3 source ZIP](https://github.com/zbw3790/aidw-public/archive/refs/tags/v0.7.3.zip) also includes it under `docs/`.
 2. Attach that one file to a fresh planning conversation and paste the prompt below. The planner can read the downloaded guide without repository access. Keep private source out of the public repo. Sharing the guide grants no permission to run commands.
 3. Discuss the goal, trade-offs, roadmap and a testable first stage. After you confirm the scope, ask for `PLAN.md` or a stage ZIP. Section 5.3 has a reusable plan template. Section 12 includes longer prompts for planning and local setup.
 4. Register your project in the local workbench. Open **计划与开发** (Planning and development) and import Markdown or the stage package. Check the workspace, budget and acceptance criteria before starting. The local agents then carry out the agreed work.
@@ -26,21 +26,21 @@ assess the actual changes and test evidence, flag gaps and recommend the next st
 
 ## Install on Windows
 
-Use the [v0.7.0 stable source tag](https://github.com/zbw3790/aidw-public/tree/v0.7.0) for reproducibility. It includes the Apache-2.0 license. The formal product release remains v0.1.
+Use the [v0.7.3 stable source tag](https://github.com/zbw3790/aidw-public/tree/v0.7.3) for reproducibility. It includes the Apache-2.0 license. The formal product release remains v0.1.
 
 Use Python 3.12 or later, a browser and the official Codex CLI. Sign in with your own account. From PowerShell with Git installed, run the following commands. Skip `codex login` if already signed in.
 
 ```powershell
 git clone https://github.com/zbw3790/aidw-public.git
 Set-Location .\aidw-public
-git checkout --detach v0.7.0
+git checkout --detach v0.7.3
 python --version
 codex --version
 codex login
 .\Orchestrator.cmd
 ```
 
-Alternatively, extract the [v0.7.0 source ZIP](https://github.com/zbw3790/aidw-public/archive/refs/tags/v0.7.0.zip) and double-click `Orchestrator.cmd`.
+Alternatively, extract the [v0.7.3 source ZIP](https://github.com/zbw3790/aidw-public/archive/refs/tags/v0.7.3.zip) and double-click `Orchestrator.cmd`.
 
 The launcher tries `py.exe -3` first and falls back to `python.exe` if the launcher is unavailable. Check the Python environment it selects. The core uses the standard library. PDF text extraction optionally uses `pypdf`. Install the project's SDK, compiler and dependencies separately.
 
@@ -53,19 +53,29 @@ $env:AIDW_M2R_HOME = Join-Path $env:TEMP ("aidw-trial-" + [guid]::NewGuid())
 
 The default data root is `%LOCALAPPDATA%\AIDW\M2R`. Exit the trial workbench and close its shell when done. A separate data root does not isolate edits to a project you select. Use a different project copy as well.
 
-Open **模型与运行** (Models and runs), choose **刷新目录** (Refresh catalog), then select a model and reasoning effort for each role. Set a shared turn budget for the four main roles and Observer. Discussion is metered separately. Old settings initialize Observer from Planner. Configure or disable it independently. Fixed repair and per-role execution time caps no longer apply. A real run can edit the selected workspace and consume account allowance. Use `--codex` on `workbench` or `models` to select an installed CLI by full path. Native file permissions and network access depend on the local environment and managed policy.
+Open **模型与运行** (Models and runs), choose **刷新目录** (Refresh catalog), then select a model and reasoning effort for each role. Optionally set a shared turn limit for the four main roles and Observer. Discussion is metered separately. Old settings initialize Observer from Planner. Configure or disable it independently. Fixed repair and per-role execution time caps no longer apply. A real run can edit the selected workspace and consume account allowance. Use `--codex` on `workbench` or `models` to select an installed CLI by full path. Native file permissions and network access depend on the local environment and managed policy.
 
-## Choosing models and tracking progress in v0.7.0
+## Upgrading from v0.7.0
+
+**v0.7.1 · Optional turn limits.** Fresh installations default to unlimited turns. Existing finite settings survive upgrades. The four main roles and Observer share cumulative usage. Discussion is counted separately. Pass `--turns unlimited` or `--turns 240` to `start` or `resume`. A finite value includes turns already spent. At a safe pause, open **编辑本 Run 参数 → 运行资源** to set an existing run to unlimited or choose a total above current usage, then resume. Provider quotas, failure handling, stop controls and correction limits still apply.
+
+**v0.7.2 · Reviews follow progress.** The six roles remain. Observer considers open issues, progress and actual anomalies. Routine follow-ups default to 30 minutes of active work with a 20-minute minimum. Ordinary advice waits for the next natural planning point without forcing Planner to repeat a turn. Urgent risks still require review. Schedule reviews by risk, check the delta after repairs and reuse valid evidence. Long receipts are archived. CLI selection stays stable within a run. The UI shows elapsed time and has removed ETA. Mainline development remains serial.
+
+**v0.7.3 · Retain a failed test and retry.** On Windows, configure managed storage, use the original local project with a `manual` Tester and explicitly register one shared slot. Every participant must respect the same exclusive lock. Project leases are distinct from managed test objects. After checking exit, grant, inputs, references and evidence, AIDW renames the directory within its parent on the same volume and records the mapping. Old test and temporary objects stay HELD without deletion or automatic release. A fresh lease leaves the original failure intact. Verification allows 45 seconds, 50,000 entries and 1 GiB of hash input. Excess work, uncertain ownership or incomplete evidence can trigger a protective pause. See [section 7.4 of the guide](docs/AIDW-Development-Method-and-Project-Onboarding-v0.7.3.md). Never migrate past leases by name. Roll back with a matching controller, full data checkpoint, project and work resources.
+
+The long-term goal is to keep authoritative project knowledge locally across sessions, models and agent frameworks. Today you still need the official Codex CLI and your own Python installation.
+
+## Choosing models and tracking progress in v0.7.3
 
 A new stage starts with your saved daily models. Linking a previous stage brings its work forward and keeps your explicit draft edits. To see which model ran, open **模型对照**. Daily preferences, run settings and the model and reasoning effort requested from the CLI are separate. Provider routing stays unknown without provider evidence.
 
 Ordinary **继续** keeps the run settings. After a checkpoint settles, **编辑本 Run 参数 → 套用日常模型配置** applies model and effort choices to all five background roles on resume. Enablement, Discussion, prior turns and the budget stay intact.
 
-Use the top bar to check the current step and overall pass count. Select a step by its stable ID to inspect its history or planned position. **定位当前** resumes live following. The remaining time estimate uses historical work only. It makes no extra model calls and has no effect on dispatch or acceptance. Sparse data can leave the estimate unknown. A paused run can show work left after resumption. External delays are excluded and past errors were large, so avoid using it as a deadline.
+Use the top bar to check the current step and overall pass count. Select a step by its stable ID to inspect its history or planned position. **定位当前** resumes live following.
 
 The main workflow runs serially. Long turns, repeated failures or environment problems can wake an independent read-only Observer alongside any main role, including Planner. The controller settles snapshot-bound findings serially. Planner explains whether it agrees. Read-only files do not imply offline operation. Check actual worker output for access failures, especially when escaped Windows paths prevent a structured record.
 
-[v0.7.0](https://github.com/zbw3790/aidw-public/tree/v0.7.0) · [v0.6.0 guide](docs/AIDW-Development-Method-and-Project-Onboarding-v0.6.0.md)
+[v0.7.3](https://github.com/zbw3790/aidw-public/tree/v0.7.3) · [v0.6.0 guide](docs/AIDW-Development-Method-and-Project-Onboarding-v0.6.0.md)
 
 ## Inside a run
 
@@ -85,13 +95,13 @@ The main workflow runs serially. Long turns, repeated failures or environment pr
 The external planning conversation reviews the stage as a whole. It is separate from these six roles. Explicit verification requirements still apply. To change the plan during a run, submit `PLAN_UPDATE.md` for application at a checkpoint.
 
 - **Planner corrections since v0.6.0** — Planner can revise individual steps. Invalid proposals receive field-specific feedback and up to three additional correction turns. These count against the shared turn budget and leave the business repair count unchanged. Repeated identical errors can stop sooner. A selected paused run refreshes across sessions, and diagnostics help investigate Git index failures.
-- **Follow progress** — Use the project overview, step history, Agent lanes and timeline. Scroll back or follow current work. Four cards track active run, step and turn time plus remaining work. Parallel observation adds no duplicate time. Full requested model and effort remain visible. The range uses empirical quantiles and longer surviving turns, has no calibrated confidence level and reaches zero on completion. Token totals report observed use. Check your provider for account balance.
+- **Follow progress** — Use the project overview, step history, Agent lanes and timeline. Scroll back or follow current work. Track active run, step and turn time. Overlapping observations count once. Check provider balances separately.
 - **Reuse work** — Store tested project procedures as Skills. Configure workspace reuse and supported caches per project. Automatic reclamation starts off. Check ownership and keep unique evidence outside temporary directories.
 - **Recover safely** — Request a checkpoint pause and wait for active workers to settle. Back up the data root, project and necessary working materials together. After an upgrade, confirm the project, run and history before continuing. Once a newer controller writes state, restore only a matching controller, checkpoint and project, preserving later work first. Older controllers cannot resume ledgers with observation usage. Never run two controllers against the same data root.
 
 ## Verification and terms
 
-An isolated Windows check of the internal rc.2 build used CLI 0.177.3 and three live calls. Developer and Observer overlapped for 7.849 s. Planner adopted the advice, checked the result and completed the run. Only that trial used an 8 s initial soft trigger. Public checkout checks use deterministic fixtures, local commands and Edge without model generation. Routing, other machines and accounts, sustained benefits and ETA calibration remain unverified. See [source and coverage](docs/SOURCE.md).
+Internal Windows fixtures covered four handoffs, five Tester turns and recovery at six interruption points. The public checkout has separate deterministic checks without model generation. Project adoption, recovery from arbitrary lock contention, cross-account routing and sustained savings remain unverified. See [source and coverage](docs/SOURCE.md).
 
 ### License scope
 

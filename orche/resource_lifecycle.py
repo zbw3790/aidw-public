@@ -117,7 +117,10 @@ class ResourceLifecycle:
                 declared = json.dumps([result.get("summary"), result.get("files"), result.get("basis")],
                                       ensure_ascii=False).replace("\\\\", "\\").casefold()
                 guard = None
-                if (payload / ".aidw-retain").exists() or str(payload).casefold() in declared:
+                if resource.get("slot_grant") and guard is None and (not succeeded or
+                        (payload / resource["slot_grant"]["slot"]).exists()):
+                    guard = "declared_reference" if (payload / ".aidw-retain").exists() else "manual_workspace"
+                elif (payload / ".aidw-retain").exists() or str(payload).casefold() in declared:
                     guard = "declared_reference"
                 elif resource.get("mode") == "manual":
                     guard = "manual_workspace"
@@ -203,7 +206,7 @@ class ResourceLifecycle:
                 and Deliveries(self.journal, None, None).status(run)["status"] == "ready")
 
     def releasable(self, resource, context=None):
-        if resource.get("retained") or resource.get("guard") not in {None, "io"}:
+        if resource.get("slot_intent") or resource.get("retained") or resource.get("guard") not in {None, "io"}:
             return False
         if resource["kind"] not in {"base","cache","test","temp"} or not resource.get("trusted_exit"):
             return False
@@ -321,6 +324,8 @@ class ResourceLifecycle:
         for row in ordered:
             if self.reclaim_stop.is_set():
                 return
+            if row.get("slot_intent"):
+                continue
             if row["state"] == "HELD" and row.get("guard") == "test_failure" and not row.get("retained"):
                 try:
                     if row["run"] not in states:

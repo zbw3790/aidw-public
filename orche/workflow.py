@@ -4,7 +4,7 @@ from pathlib import Path
 from time import time
 from uuid import uuid4
 
-from . import network, recovery, steps, proposal, observer, signals, health
+from . import receipt_notes, network, recovery, steps, proposal, observer, signals, health, test_slots
 from .journal import RunError
 from .knowledge import Knowledge, fact_rows, preview
 from .plans import consume
@@ -25,10 +25,17 @@ INSTRUCTIONS = {
               "已有实现足以进入独立复验时选 review；缺少必要前置条件且无法推进时选 blocked，并说明缺口。"
               "实现和最终业务裁定由后续阶段完成。",
     "develop": "在当前工作区落实计划。先核查现存修改并保留已完成工作。返修依据独立审查和测试发现。"
-               "完成开发和自检后直接提交结果，在 files 列出本回合实际修改的工程相对路径。"
+               "按原缺陷和变更影响定向修复，说明旧证据可复用与失效范围，不扩展无关辅助能力。完成开发和自检后直接提交结果，在 files 列出本回合实际修改的工程相对路径。"
                "不要发起子 Agent 或等待独立工种结果。",
-    "review": "独立审查实际实现与原始需求，定位业务问题。仅检查，不修改工作区。按给出的复验理由改变验证方法。",
+    "review": "独立审查实际实现与原始需求，定位业务问题。仅检查，不修改工作区。按给出的复验理由改变验证方法。"
+              "summary 分列 BLOCKER（关联必要需求、复现或证据、不修后果，verdict 用 changes/blocked）、"
+              "FOLLOWUP（可权衡改进）和 NOTE（记录）。说明归属产品、依赖、环境、夹具、契约或未知。"
+              "复审聚焦原缺陷、实际差异与关联风险，不遗漏新严重问题。辅助工具损害必要证据必须处理，"
+              "无关边缘改进不单独阻断，解释可延期原因或可信替代。",
     "test": "独立执行与原始需求相关的真实测试。工程源码只读，可在当前测试目录构建或复制。"
+            "按核心风险和证据缺口选择范围。复用须列旧回合、候选/输入/环境绑定、变更影响、有效与失效部分，"
+            "旧 PASS 不可直接升级。开发自测不代替必要独立测试，关键集成、数据安全、事务和指定实测必须覆盖。"
+            "失败或未知不可用更多成功抵消。无实质增益时停止扩展辅助夹具。"
             "在 checks 列出支撑当前通过裁定的成功测试命令序号，按本回合实际完成的命令从 1 顺次计数，包含探索和失败命令。"
             "只有实际包含业务断言的命令才能作为通过证据。列明目标、命令结果、已修正的失败与尚未覆盖的范围。"
             "核心测试仍失败用 changes，必要条件无法满足用 blocked，二者可用空 checks。"
@@ -43,7 +50,7 @@ TOOL_GUIDE = ("优先使用 CLI、Shell、文件或数据断言、原生测试�
               "仅在确有视觉或桌面交互需要、没有等效方法且原生权限许可时考虑 Computer Use。"
               "仅完成当前角色的工作，其他工种由协调器派发。"
               "需要的命令及其子进程完成后再结束回合，保留可复现的证据。"
-              "新生成的文本及重定向日志使用 UTF-8，保留原工具的真实退出码。")
+              "新生成的文本及重定向日志使用 UTF-8，回读核对中文与索引，保留已有合法编码，只局部纠正文档，保留原工具的真实退出码。")
 
 
 class InvalidWorkerReply(ValueError):
@@ -118,8 +125,12 @@ def validate_result(stage, raw, *, state=None):
     legacy_developer = stage == "develop" and keys == {"summary"}
     if keys != required.keys() and not legacy_developer:
         raise InvalidWorkerReply("工种输出字段与当前阶段不符。")
-    if not isinstance(raw["summary"], str) or not raw["summary"].strip() or len(raw["summary"]) > 16000:
+    if not isinstance(raw["summary"], str) or not raw["summary"].strip() or len(raw["summary"]) > 131072:
         raise InvalidWorkerReply("工种结果缺少可用摘要或摘要过长。")
+    try:
+        raw["summary"].encode("utf-8")
+    except UnicodeError as exc:
+        raise InvalidWorkerReply("工种摘要编码无效。") from exc
     if "verdict" in raw and raw["verdict"] not in required["verdict"]["enum"]:
         raise InvalidWorkerReply("工种裁定无效。")
     if stage == "test":
@@ -148,8 +159,8 @@ def prompt(state, *, command_log=None, network_context=None, skill_context=None,
     }
     if "turns" in state and "turns" in state.get("options",{}):
         material["运行资源"]={"主回合":state["turns"],"观察":len(state.get("observations",[])),
-                              "剩余共享回合":state["options"]["turns"]-signals.spent(state),
-                              "说明":"返修与观察均消耗共享额度。无业务时限或另设返修上限。"}
+                              "剩余共享回合":signals.remaining(state),
+                              "说明":"剩余为 null 表示不限。返修与观察均计入共享消费。无业务时限或另设返修上限。"}
     if adaptive and stage == "develop":
         material["已绑定总体计划"] = str(folder / ("PLAN.md" if state.get("plan_document") else "run.json")) if folder else "运行账本"
     if adaptive and stage in steps.PLANNER:
@@ -157,6 +168,10 @@ def prompt(state, *, command_log=None, network_context=None, skill_context=None,
             material["提案纠正（最新错误与前序错误分列）"] = feedback
         if state.get("git_diagnostic"):
             material["Git 最近写入故障（只读观察，不代表本轮已修复）"] = state["git_diagnostic"]
+    if state.get("slot_handoff") and stage in (*steps.PLANNER,"accept","test"):
+        material["共享测试槽（控制器核验）"] = state["slot_handoff"]
+        material["使用范围"] = ("可用只表示上次交接后已独占复查，使用新对象重新取锁。保留原失败裁定。"
+            "仅复用候选、输入与环境一致的已证部分，失败或未知项仍需独立核验。")
     if state.get("preceding_stage") and stage in steps.PLANNER:
         material["同工程前序阶段（按需核查）"] = state["preceding_stage"]
         material["前序适用范围"] = ("当前实际工作区为新开发基线。前序为内部完成，外部验收未知。"
@@ -196,6 +211,8 @@ def prompt(state, *, command_log=None, network_context=None, skill_context=None,
     if adaptive and state["note"]:
         material["执行或恢复提示"] = state["note"]
     if stage == "test":
+        if folder and state.get("history"):
+            material["前次测试接续"]=receipt_notes.previous_test(state,folder)
         material["被测工程"] = state["workspace"]
         if command_log:
             material["本回合程序记录的命令、顺序号及退出状态"] = command_log
@@ -370,6 +387,7 @@ def commit_result(journal, state, row, *, apply=True):
         decision = steps.decision(state, submitted)
     if apply and observer.detach(state,row):
         apply=False
+    receipt_notes.annotate(journal,state,row)
     health.register(state,row)
     state["history"].append(row)
     state.update(pending=None, failures=0, note="", updated_at=time())
@@ -403,6 +421,10 @@ def commit_result(journal, state, row, *, apply=True):
         state["results"][stage] = output
         if not consume(journal, state):
             advance(state, output)
+    if state["status"]=="COMPLETED":
+        for item in observer.unanswered(state):
+            if observer.level(item)!="INTERVENE":
+                item["delivery"]="deferred_final"
     journal.save(state)
     journal.events.emit("workflow", "turn.committed", state=state | {"pending": row},
                         data={"outcome": row["outcome"], "result": output, "model": row.get("model"),
@@ -624,8 +646,13 @@ def _drive(journal, state, worker, notify, started, should_stop, network_context
                         state["stage"] = "plan"
             if adaptive:
                 consume(journal, state)
-            if signals.spent(state) >= options["turns"]:
-                return pause(journal, state, "已达到共享回合上限。", "turn_budget")
+            cancelled = lambda: stop_requested() or pause_marker.exists()
+            if block := test_slots.boundary(journal,state,cancelled):
+                return pause(journal,state,block,"slot_handoff")
+            if cancelled():
+                return pause(journal,state,"已在调度前停止。","checkpoint" if pause_marker.exists() else "stop")
+            if signals.remaining(state) == 0:
+                return pause(journal, state, "已达到共享回合上限。可编辑本 Run 参数，选择不限或提高额度后继续。", "turn_budget")
             stage = state["stage"]
             selection = role_options(options, ROLES[stage])
             if not selection["enabled"]:
@@ -637,13 +664,26 @@ def _drive(journal, state, worker, notify, started, should_stop, network_context
             resources = None
             managed = None
             resource_facts = None
+            attempt = slot_grant = None
             if state.get("work_binding"):
+                if stage=="test" and state["work_binding"].get("slot"):
+                    try:
+                        attempt=test_slots.prepare(journal.workspaces,state,cancelled)
+                    except (OSError,ValueError,KeyError,TypeError,AttributeError,RecursionError) as error:
+                        reason,detail=test_slots.protected(error)
+                        state["slot_admission"]={"status":reason,"message":detail,"turn":state["turns"]+1,
+                            "slot":state["work_binding"]["slot"]["spec"]["slot"],"run":state["id"]}
+                        return pause(journal,state,"测试槽预检 "+reason+"："+detail,"slot_admission")
+                    state.pop("slot_admission",None)
                 try:
                     journal.workspaces.admission(state)
                     if stage in network.WRITE_STAGES:
                         resources = journal.workspaces.prepare(state, stage, state["turns"] + 1)
                         managed = journal.workspaces.worker_paths(state, stage, resources)
                         resource_facts = journal.workspaces.worker_facts(resources)
+                        if attempt and managed:
+                            slot_grant=test_slots.grant(journal.workspaces,state,resources,attempt)
+                            managed[3]["AIDW_SLOT_GRANT"]=json.dumps(slot_grant,separators=(",",":"))
                         if managed is None:
                             raise RunError("无法核验新工种的受管目录。")
                         state.setdefault("work_roles", {})[stage] = resources
@@ -656,6 +696,8 @@ def _drive(journal, state, worker, notify, started, should_stop, network_context
                        "model": {"selected": selection["model"], "effort": selection["effort"]}}
             if resources:
                 pending.update(work_resources=resources, work_facts=resource_facts)
+                if slot_grant:
+                    pending["slot_grant"]=slot_grant
             if adaptive:
                 active = state["progress"]
                 pending.update(step_id=active["current"], actual_revision=active["revision"], generation=active["generation"],

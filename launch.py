@@ -12,20 +12,33 @@ if sys.flags.isolated:
 from orche.journal import RunError
 from orche.native import NativeCodex
 from orche.runtime import VERSION
+from orche.signals import budget_label
 from orche.service import Service
 from orche.settings import ROLE_NAMES, DEFAULTS, LIMITS, catalog_default, check_model, model_settings, validate
 from orche.workflow import ROLES, WorkerFailure, response, schema
 
 
+def parse_turns(text):
+    if text == "unlimited":
+        return None
+    if not text.isascii() or not text.isdecimal() or not 1 <= int(text) <= LIMITS["turns"][1]:
+        raise argparse.ArgumentTypeError("请使用 unlimited 或可精确表示的正整数。")
+    return int(text)
+
+
 def controls(command):
     for name, (minimum, maximum) in LIMITS.items():
-        command.add_argument("--" + name, type=int, metavar=f"{minimum}..{maximum}")
+        if name == "turns":
+            command.add_argument("--turns", type=parse_turns, default=argparse.SUPPRESS,
+                                 metavar="unlimited|N", help="共享回合总额，省略时沿用日常或原 Run")
+        else:
+            command.add_argument("--" + name, type=int, default=argparse.SUPPRESS, metavar=f"{minimum}..{maximum}")
     command.add_argument("--model", help="覆盖各工种的模型")
     command.add_argument("--effort", help="覆盖各工种的推理强度")
 
 
 def adjust(baseline, args):
-    options = baseline | {name: value for name in LIMITS if (value := getattr(args, name)) is not None}
+    options = baseline | {k: vars(args)[k] for k in LIMITS if k in vars(args)}
     model, effort = args.model, args.effort
     check_model(model, effort)
     if model and "roles" not in options:
@@ -43,9 +56,8 @@ def adjust(baseline, args):
 
 
 def progress(state):
-    options = state["options"]
     count = len(state.get("observations", []))
-    print(f"{ROLES[state['stage']]}  共享 {state['turns']+count}/{options['turns']}  "
+    print(f"{ROLES[state['stage']]}  共享 {budget_label(state)}  主 {state['turns']}  "
           f"观察 {count}  业务返修 {state['repairs']}", flush=True)
 
 

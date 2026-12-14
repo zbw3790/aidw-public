@@ -53,7 +53,8 @@ const Storage = (() => {
             const keep = document.createElement("button");
             keep.type = "button";
             keep.textContent = row.retained ? "取消固定保留" : "固定保留";
-            keep.disabled = ["RELEASED", "RELEASING"].includes(row.state);
+            keep.disabled = Boolean(row.slot_status) || ["RELEASED", "RELEASING"].includes(row.state);
+            if (row.slot_status) keep.textContent = "交接保护中";
             keep.dataset.resource = row.id;
             keep.onclick = () => act(async () => {
                 keep.disabled = true;

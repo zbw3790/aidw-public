@@ -8,8 +8,8 @@ from uuid import uuid4
 from .journal import RunError
 
 ROLE_NAMES = ("Planner", "Developer", "Reviewer", "Tester", "Observer")
-DEFAULTS = {"turns": 16, "retries": 1, "model": None}
-LIMITS = {"turns": (1, 120), "retries": (0, 5)}
+DEFAULTS = {"turns": None, "retries": 1, "model": None}
+LIMITS = {"turns": (1, 2**53 - 1), "retries": (0, 5)}
 MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}\Z")
 EFFORT = re.compile(r"[a-z][a-z0-9_-]{0,31}\Z")
 
@@ -30,14 +30,24 @@ def check_model(model, effort):
         raise RunError("推理强度格式无效。")
 
 
+def turn_limit(options):
+    # Old partial options inherited 16. Only an explicit JSON null means unlimited.
+    value = options.get("turns", 16)
+    if value is not None and (type(value) is not int or not 1 <= value <= LIMITS["turns"][1]):
+        raise RunError("共享回合须为不限或 1 至 9007199254740991 的整数。")
+    return value
+
+
 def validate(options, *, turns=0, repairs=0, allow_incomplete=False):
     if not isinstance(options, dict) or options.keys() - (DEFAULTS.keys() | {"roles", "discussion", "network", "timeout", "repairs"}):
         raise RunError("运行设置包含无效字段。")
-    options = DEFAULTS | options
+    options = DEFAULTS | options | {"turns": turn_limit(options)}
     for name, (minimum, maximum) in LIMITS.items():
+        if name == "turns":
+            continue
         if type(options[name]) is not int or not minimum <= options[name] <= maximum:
             raise RunError(f"{name} 应在 {minimum} 至 {maximum} 之间。")
-    if options["turns"] < turns:
+    if options["turns"] is not None and options["turns"] < turns:
         raise RunError("新上限小于本运行的既有消费。")
     # Old clients may still send it. Its value never controls a new dispatch.
     options.pop("network", None)

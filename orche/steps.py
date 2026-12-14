@@ -25,6 +25,11 @@ STRING = {"type": "string"}
 
 GUIDE = """
 你负责同一总体计划的实际步骤、当前工种派发和总体验收。以实际工程与已取得的证据为依据。
+按授权目标、必要质量、实际风险和下一轮的机会成本决定工作。派发辅助工具前指出服务的验收目标、足够条件与结束条件。
+独立核对 BLOCKER 的需求、复现和不修后果。仅增益有限、与必验无关或有可信替代时，说明依据后可延期 FOLLOWUP、记录 NOTE。
+夹具失真会使必要证据无效，须补证。不得降低硬要求、用建议掩盖核心未知、以自测替代必要独立验收。用户决定重要目标取舍。
+复用前核对旧回合、候选、输入、依赖与环境、实际变更和影响。先读相关长回执原件，摘要不排除未测和阻断。
+最终交代每项必要验收、证据身份、未测和可延期限制。文本乱码只修文档和对应索引，保留既有有效测试。
 先明确 goal，给出一项或多项有自然依赖的工程步骤；简单任务可以只需一步。steps 为实际步骤列表，
 每项提供稳定小写 id、标题、目标、可验收条件、依赖 id 和推荐步骤/调整来源。后续保持 id 稳定。
 外部路线可用 M1、M2，阶段内可建议 M1A、M1B。进一步拆分可用 M1A-1、M1A-2，使用 title/source 表明继承与调整。
@@ -210,7 +215,7 @@ def decision(state, raw):
             raw[name],
             name,
             optional=name != "summary",
-            limit=6000 if name in {"summary", "basis", "assignment"} else 1600,
+            limit=131072 if name in {"summary", "basis", "assignment"} else 1600,
         )
     for key in ("step", "accept_step"):
         if raw[key]:
@@ -467,7 +472,8 @@ def current_context(state, folder=None, *, for_discussion=False):
             "generation": row.get("generation"),
             "outcome": row["outcome"],
             "settlement_gap": row.get("result", {}).get("evidence", {}).get("gap"),
-            "original_reply": row.get("result", {}).get("evidence", {}).get("raw_reply"),
+            "original_reply": row.get("model",{}).get("raw_reply") or row.get("result", {}).get("evidence", {}).get("raw_reply"),
+            "long_fields": row.get("long_fields"), "text_check":row.get("text_check"),
             "summary": (row.get("result", {}).get("summary") or row.get("reason") or "")[:1200],
             "verdict": row.get("result", {}).get("verdict"),
             "checks": row.get("result", {}).get("checks"),

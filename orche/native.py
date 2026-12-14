@@ -1,5 +1,6 @@
 """Run the installed Codex CLI with the user's normal policy and login."""
 from collections import Counter, deque
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -324,6 +325,19 @@ def settle(process, outputs, events, seconds, stop, brokers, telemetry, activity
         telemetry["main_exit_code"] = exit_code
 
 
+def structured_reply(raw,metadata):
+    # Strip only a single Markdown envelope. No extra text or invented fields.
+    text=raw.decode("utf-8-sig")
+    wrapped=re.fullmatch(r"\s*```(?:json)?[ \t]*\r?\n(.*)\r?\n```\s*",text,re.S|re.I)
+    if wrapped:
+        value=json.loads(wrapped[1])
+        if not isinstance(value,dict):
+            raise ValueError("expected one object")
+        metadata["local_format"]={"operation":"unwrap_json","raw_sha256":sha256(raw).hexdigest(),"calls":0}
+        return value
+    return json.loads(text)
+
+
 class NativeCodex:
     quiescent = staticmethod(quiescent)
 
@@ -507,7 +521,7 @@ class NativeCodex:
                 self.keep_unsettled(result_file, options.get("turn"))
                 raise IncompleteReply("Codex 结果超限或缺少回合结束事件。")
             try:
-                output = raw.decode("utf-8") if schema is None else json.loads(raw)
+                output = raw.decode("utf-8") if schema is None else structured_reply(raw,self.metadata)
             except (ValueError, UnicodeError) as error:
                 raise ProposalError("INVALID_JSON", "response", "Codex 返回了无效的结果编码或格式。", kind="proposal_json") from error
         except OSError as error:
@@ -517,6 +531,7 @@ class NativeCodex:
             raise
         if tracked:
             self.metadata["raw_reply"] = result_file.name
+            self.metadata["raw_sha256"] = sha256(raw).hexdigest()
         else:
             result_file.unlink(missing_ok=True)
         return output, list(events.commands)

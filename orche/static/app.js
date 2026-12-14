@@ -10,7 +10,7 @@ const roleNames = ["Planner", "Developer", "Reviewer", "Tester", "Observer"];
 const roleLabels = [...roleNames, "Discussion"];
 const states = {RUNNING: "进行中", PAUSED: "已暂停", COMPLETED: "已完成"};
 const labels = {turns: "共享回合", retries: "自动重试"};
-const limits = {turns: [1, 120], retries: [0, 5]};
+const limits = {turns: [1, Number.MAX_SAFE_INTEGER], retries: [0, 5]};
 const session = document.querySelector('meta[name="aidw-session"]').content;
 let settings, options, catalog, project, activeId, run, pollTimer;
 let pending = false, changing = false, catalogVersion = 0;
@@ -105,60 +105,6 @@ function showRuntime(notifications = runtime?.notifications) {
     ].filter(Boolean).join("\n");
 }
 
-let estimate;
-// The server forecasts unstarted work. For the active turn use only
-// comparable durations which still exceed the observed elapsed time.
-function etaRange(data, elapsed) {
-    if (!(data?.steps>=2) || !Array.isArray(data.future) || !Array.isArray(data.durations)) return null;
-    let [low, high]=data.future;
-    if (![low,high].every(Number.isFinite) || low<0 || high<low) return null;
-    if (data.durations.length) {
-        if (!Number.isFinite(elapsed) || elapsed<0) return null;
-        const pool=data.durations.filter(x=>Number.isFinite(x) && x>elapsed);
-        if (pool.length<2) return null;
-        const tail=q=>{
-            const pos=q*(pool.length-1), i=Math.floor(pos);
-            return pool[i]+(pos-i)*(pool[Math.ceil(pos)]-pool[i])-elapsed;
-        };
-        low+=tail(pool.length<5 ? 0 : .2);
-        high+=tail(pool.length<5 ? 1 : .8);
-    }
-    return Number.isFinite(high) && high>0 && high>=low ? [low,high] : null;
-}
-
-function etaLabel([low,high]) {
-    if (high<60) return "不足 1m";
-    const unit=high>=14400 ? 1800 : high>=3600 ? 600 : high>=900 ? 300 : 60;
-    const lowerUnit=low<unit ? 60 : unit;
-    const start=Math.floor(low/lowerUnit)*lowerUnit/60, end=Math.ceil(high/unit)*unit/60;
-    const label=m=>m<60 ? m+"m" : Math.floor(m/60)+"h"+(m%60 ? m%60+"m" : "");
-    if (!start) return "约 <1m–"+label(end);
-    if (start===end) return "约 "+label(end);
-    if (end<60) return "约 "+start+"–"+end+"m";
-    if (start%60===0 && end%60===0) return "约 "+start/60+"–"+end/60+"h";
-    return "约 "+label(start)+"–"+label(end);
-}
-
-function showEstimate(times) {
-    const box=$("eta-box"), text=$("eta-time"), note=$("eta-note");
-    const paused=run?.status==="PAUSED" || run?.recoverable_checkpoint;
-    const set=(label,detail,help)=>{
-        if (text.textContent!==label) text.textContent=label;
-        if (note.textContent!==detail) note.textContent=detail;
-        box.dataset.explanation=help;
-        box.setAttribute("aria-label","预计剩余 "+label+" "+help);
-    };
-    if (run?.status==="COMPLETED" && !run.pending) return set("0m","完成","已完成结算");
-    const range=etaRange(estimate,times.agent.seconds);
-    const detail=estimate ? estimate.scope+" · "+estimate.samples+" 回合 · "+estimate.steps+
-        " 个步骤样本 · 可信度"+estimate.confidence : "";
-    if (!range)
-        return set(paused ? "未知" : run?.status==="RUNNING" ? "估算中" : "—",offline ? "暂断" : "",
-            "缺少可比步骤或足够长的同角色样本。"+detail);
-    set(etaLabel(range),paused ? "暂停" : offline ? "暂断" : estimate.scope+" · 可信度"+estimate.confidence,
-        (paused ? "暂停期间冻结，继续后的有效工时。" : offline ? "断线冻结。" : "有效工时参考，不含暂停。")+detail);
-}
-
 function paintClocks() {
     const times = Timeline.monitorClock(run,clockSample,performance.now(),offlineAt);
     const label = ({seconds,partial}) => seconds === null ? "未知" : (partial ? "≥ " : "") + Timeline.timeLabel(seconds);
@@ -174,7 +120,6 @@ function paintClocks() {
     $("agent-time").title = clockSample?.held ? "时间基准异常，等待可信读回" : "";
     const node = document.querySelector("[data-active-clock]");
     setText(node,agent);
-    showEstimate(times);
 }
 
 async function api(path, data, signal) {
@@ -338,11 +283,17 @@ async function daily() {
 function describe(row) {
     return row ? (row.enabled===false ? "停用 · " : "")+(row.model || "未指定")+" / "+(row.effort || "未指定") : "未记录";
 }
+function turnLabel(value) {
+    if (value === null) return "不限";
+    if (value === undefined) return "16（旧默认）";
+    return Number.isSafeInteger(value) && value > 0 ? String(value) : "额度无效";
+}
 function stageSummary() {
     const box=$("stage-models");
     box.hidden=!draftOptions || documentMode==="update";
     if (box.hidden) return;
     const text=["本阶段 · 日常设置"+(edits.size ? " + "+edits.size+" 项自定" : ""),
+        "共享回合 "+turnLabel(draftOptions.turns),
         ...roleNames.map(role=>role+" "+describe(draftOptions.roles[role])+
             (blocks(draftOptions.roles[role]) ? " ⚠ "+blocks(draftOptions.roles[role]) : ""))].join("　");
     if (box.textContent!==text) box.textContent=text;
@@ -484,6 +435,39 @@ function showSettings() {
     const container = $("limits");
     container.replaceChildren();
     for (const [key, label] of Object.entries(labels)) {
+        if (key === "turns") {
+            const spent = runOptions && selected === runOptions ? run.turns + (run.observations?.length || 0) : 0;
+            const field = make("label", "共享回合总额");
+            const input = make("input");
+            input.id = "limit-turns";
+            input.type = "text";
+            input.inputMode = "numeric";
+            input.disabled = view === "plan" && !draftOptions;
+            input.value = selected.turns === null ? String(Math.max(100, spent)) : String(selected.turns ?? 16);
+            field.hidden = selected.turns === null;
+            const mode = roleInput(label, "turn-mode", field.hidden ? "unlimited" : "custom",
+                [{id:"unlimited", label:"不限"}, {id:"custom", label:"自定义"}], value => {
+                    field.hidden = value === "unlimited";
+                    selected.turns = field.hidden ? null : Number(input.value);
+                    settingsChanged(null, key);
+                    if (!field.hidden) input.select();
+                });
+            input.onchange = () => {
+                const n = Number(input.value);
+                if (!/^[0-9]+$/.test(input.value) || !Number.isSafeInteger(n) || n < Math.max(1, spent)) {
+                    input.setCustomValidity("请输入 " + Math.max(1, spent) + " 至 " + Number.MAX_SAFE_INTEGER + " 的整数，不能低于已用回合。");
+                    input.reportValidity();
+                    input.value = String(selected.turns);
+                    input.setCustomValidity("");
+                    return;
+                }
+                selected.turns = n;
+                settingsChanged(null, key);
+            };
+            field.append(input);
+            container.append(mode, field);
+            continue;
+        }
         const field = make("label", label), input = make("input");
         input.type = "number";
         input.disabled = view === "plan" && !draftOptions;
@@ -1508,7 +1492,7 @@ function observationView(state){
     btn.classList.toggle("observing",running);
     if(!panel.matches(":popover-open")) return;
     const top=panel.scrollTop, legacy=state.options, pauses=state.pause_events||[];
-    const names={role:"角色长回合",step:"步骤长耗时",repeat:"重复缺陷",dispatch:"步骤多次派发",repair:"多次返修",
+    const names={complexity:"进展待核",role:"角色长回合",step:"步骤长耗时",repeat:"重复缺陷",dispatch:"步骤多次派发",repair:"多次返修",
         environment:"执行环境异常",failure:"连续命令失败"};
     const outcomes={observing:running?"观察中":"待对账",failed:"评估失败",judged:"已裁定",stale:"目标已失效",unknown:"退出待核"};
     panel.replaceChildren(make("strong","Observer · 独立观察记录"),
@@ -1517,6 +1501,12 @@ function observationView(state){
     if(legacy.repairs!=null || legacy.timeout!=null || Object.values(legacy.roles||{}).some(x=>x.timeout))
         panel.append(make("p","旧参数仅供追溯 · 返修 "+(legacy.repairs??"—")+" · 时限 "+(legacy.timeout??"—")+" 秒　"+
             Object.entries(legacy.roles||{}).filter(([,v])=>v.timeout).map(([r,v])=>r+" "+v.timeout+"s").join(" ")));
+    const why={new_environment:"新的环境异常",new_failure:"重复命令失败",first_risk:"初次风险",
+        progress_unclear:"进展待核",new_unresolved_issue:"新增未决问题",unresolved_recheck:"未决复查",
+        worsening_failure:"失败加重",progress_unknown:"持续无进展证据",below_threshold:"未达观察条件",
+        watch_progress:"等待进展",coalesced:"合并复查",operation_in_progress:"命令在途",evidence_advanced:"已有新证据",
+        retry_incomplete:"上次评估未完成",pending_exit:"退出待核",failed_or_stale_backoff:"等待新证据"};
+    if(state.observer_watch) panel.append(make("small","最近判断 · "+(why[state.observer_watch.reason]||state.observer_watch.reason)));
     if(!list.length) panel.append(make("p",state.observer_unavailable||"尚无观察调用。长回合、反复缺陷或环境异常可能触发观察。"));
     for(const o of [...list].reverse()){
         const t=o.target, j=o.judgment, card=make("section");
@@ -1538,9 +1528,10 @@ function observationView(state){
         card.append(make("small",(t.channel==="live"?"在途观察":"结算边界")+" · "+(o.model.requested||o.model.selected||"未知")+" / "+
             (o.model.requested_effort||o.model.effort||"未知")+" · 输入 "+(o.model.cli_usage?.input_tokens??"未知")+" / 输出 "+(o.model.cli_usage?.output_tokens??"未知")));
         card.append(make("small"," · 快照 "+(o.ref?.slice(0,12) || "未知")+" · "+(o.intervention_at?"请求受控收尾":j?.action||"观察")));
+        if(o.level) card.append(make("small",o.level+" · "+(why[o.watch?.reason]||o.watch?.reason||"")));
         if(j) card.append(make("p",j.reason+"　"+j.strategy),make("small","不确定性 · "+j.uncertainty+"　复查 · "+j.condition+" / "+j.seconds+" s"));
         card.append(make("p",o.handled?"Planner #"+o.handled.turn+" · "+(o.handled.adopt?"采纳":"未采纳")+" · "+o.handled.reason:
-            o.discarded||o.failure||o.deferred||(j?"待 Planner 复核":"等待结算")));
+            o.discarded||o.failure||o.deferred||(o.shown_at?"已提供给 Planner #"+o.shown_at:"")||(o.delivery==="deferred_final"?"随交付保留 · 未作采纳裁定":"")||(j?"待 Planner 复核":"等待结算")));
         panel.append(card);
     }
     panel.scrollTop=top;
@@ -1629,7 +1620,7 @@ function render(activity, first = false) {
     $("run-identity").title = state.id;
     $("run-full-id").textContent = "Run " + state.id + (state.plan_document ? " · " + state.plan_document : "");
     const observed=state.observations?.length || 0;
-    $("run-metrics").textContent = "共享 "+(state.turns+observed)+"/"+state.options.turns+" · 主 "+state.turns+" + 观察 "+observed+" · 返修 "+state.repairs;
+    $("run-metrics").textContent = "共享 "+(state.turns+observed)+"/"+turnLabel(state.options.turns)+" · 主 "+state.turns+" + 观察 "+observed+" · 返修 "+state.repairs;
     observationView(state);
     const corrected = state.history.filter(row=>row.correction_index).length;
     if (corrected) $("run-metrics").textContent += " · 技术纠正 " + corrected;
@@ -1723,7 +1714,6 @@ async function applySnapshot(id,first,current,data,signal) {
         showNotice("connection","连接已恢复，已读回本 Run 的最新状态。","success");
     }
     run = data.run || null;
-    estimate=data.eta;
     if (runOptions && run && run.status!=="PAUSED" && !run.recoverable_checkpoint) runOptions=null;
     stageDelivery = data.stage_delivery;
     runNetwork = data.network;

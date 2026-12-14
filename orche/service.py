@@ -12,12 +12,12 @@ from .client import ClientResolver
 from .delivery import Deliveries
 from .discussion import Discussions
 from .journal import Journal, RunError, project_key
-from . import network, recovery
+from . import network, recovery, signals
 from .knowledge import Knowledge, history_material
 from .native import NativeCodex
 from .plans import check_text
 from .runtime import build
-from .settings import DEFAULTS, ROLE_NAMES, read_json, role_options, validate, write_json
+from .settings import DEFAULTS, ROLE_NAMES, turn_limit, read_json, role_options, validate, write_json
 from .stage_packages import sources as stage_sources
 from .usage import breakdown, discussion_rows, run_rows
 from .workflow import ROLES, drive, sync_skills, work_root
@@ -61,6 +61,8 @@ class Service:
 
     def settings(self):
         current = read_json(self.settings_path, None)
+        if current is None and self.settings_path.exists():
+            raise RunError("无法读取日常设置，请检查 settings-v2.json。")
         if current is not None:
             return current | {"options": validate(current["options"], allow_incomplete=True)}
         if not self.legacy_settings_path.exists():
@@ -74,6 +76,8 @@ class Service:
             return current
         legacy = read_json(self.legacy_settings_path, None)
         if legacy is None:
+            if self.legacy_settings_path.exists():
+                raise RunError("旧设置内容无效。")
             return {"options": DEFAULTS.copy(), "projects": []}
         options = validate(legacy["presets"][legacy["active"]], allow_incomplete=True)
         # Before r03 there was no separate discussion selection.
@@ -192,6 +196,8 @@ class Service:
               should_stop=lambda: False, preceding=None, discussion=None, require_registration=False):
         project = self.project_path(path)
         check_text(task, "PLAN.md" if plan else "任务")
+        if isinstance(options, dict) and "turns" not in options:
+            options = options | {"turns": self.settings()["options"]["turns"]}
         options = validate(options)
         options.pop("discussion", None)
         if type(isolated) is not bool or type(plan) is not bool:
@@ -254,12 +260,15 @@ class Service:
                 started(state)
                 return state
             prior_options = state["options"]
-            options = validate(update(prior_options.copy()), turns=state["turns"] + len(state.get("observations", [])), repairs=state["repairs"])
+            changed = update(prior_options.copy())
+            if isinstance(changed, dict) and "turns" not in changed:
+                changed = changed | {"turns": turn_limit(prior_options)}
+            options = validate(changed, turns=signals.spent(state), repairs=state["repairs"])
             if "network" in prior_options:
                 options["network"] = prior_options["network"]
             state["options"] = options
             state["options"].pop("discussion", None)
-            with self.prepare_worker(project, options.get("roles") if options!=prior_options else None) as worker:
+            with self.prepare_worker(project, options.get("roles") if options!=prior_options or self.executable else None, run=state) as worker:
                 fault = recovery.active_fault(state)
                 client = self.worker_client(worker)
                 related = state.get("pause_source") in {"execution", "planner", "repeated_environment"}
@@ -283,6 +292,14 @@ class Service:
             return state
 
     def drive_stage(self, state, worker, notify, started, should_stop):
+        client=getattr(worker,"client",None)
+        if client and hasattr(client,"identity"):
+            client.check()
+            new=client.identity()
+            if state.get("cli_binding")!=new:
+                state.setdefault("cli_events",[]).append(dict(before_turn=state["turns"]+1,client=new,
+                    reason="explicit" if self.clients.explicit else "verified_resume" if state["turns"] else "initial"))
+                state["cli_binding"]=new
         state["stage_delivery"] = True
         state = drive(self.journal, state, worker, notify, started, should_stop,
                       network_context=lambda: self.network_context(Path(state["project"]), state,
@@ -561,12 +578,12 @@ class Service:
         return result
 
     @contextmanager
-    def prepare_worker(self, project, roles=None):
+    def prepare_worker(self, project, roles=None, *, run=None):
         if self.worker_factory is not NativeCodex:
             yield self.worker_factory(self.executable or self.cli())
             return
         with self.catalog_lock:
-            client = self.clients.select()
+            client = self.clients.for_run(run)
             directory = self._catalog(project, client, False)
             if not directory["account"]:
                 raise RunError("Codex 尚未登录。请在本机终端使用官方 codex login，登录后继续。")

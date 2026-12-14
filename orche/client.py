@@ -52,6 +52,9 @@ class Client:
     version: str
     stamp: tuple
 
+    def identity(self):
+        return dict(path=self.path,version=self.version,stamp=list(self.stamp))
+
     def check(self):
         try:
             if file_stamp(self.path) == self.stamp:
@@ -82,6 +85,37 @@ class ClientResolver:
             result = Client(path, read_version(path), stamp)
             self.probes[path] = result
         return result
+
+    def for_run(self,state):
+        """A stored path is not authorization to execute an arbitrary file."""
+        if self.explicit or not state:
+            return self.select()
+        pin=state.get("cli_binding")
+        if not pin:
+            for row in reversed(state.get("history",[])):
+                old=row.get("model",{})
+                if (old.get("client_executable") and old.get("client_version")
+                        and old.get("turn_completed") and old.get("exit_code")==0):
+                    pin=dict(path=old["client_executable"],version=old["client_version"])
+                    break
+        if not pin:
+            return self.select()
+        for path in candidate_paths():
+            try:
+                real=path.resolve(strict=True)
+                if real!=Path(pin["path"]):
+                    continue
+                if "stamp" in pin and list(file_stamp(real))!=pin["stamp"]:
+                    raise ClientError("原 Run CLI 文件身份变化，请在安全检查点核实后显式指定 --codex。")
+                client=self.inspect(real)
+                if client.version!=pin["version"] or ("stamp" in pin and client.identity()!=pin):
+                    raise ClientError("原 Run CLI 版本或身份不匹配，请核查后显式指定 --codex。")
+                client.check()
+                return client
+            except (OSError,ValueError,RuntimeError) as exc:
+                if isinstance(exc,ClientError):
+                    raise
+        raise ClientError("未发现原 Run 的 CLI，保留检查点。核查安装后显式指定 --codex。")
 
     def select(self, *, refresh=False):
         if self.selected is not None and not refresh:

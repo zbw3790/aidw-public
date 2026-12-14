@@ -463,7 +463,7 @@ main {
     font-size: 12px;
 }
 
-.role-grid input,.role-grid select,.limits input {
+.role-grid input,.role-grid select,.limits select,.limits input {
     display: block;
     width: 100%;
     margin-top: 3px;
@@ -504,6 +504,8 @@ main {
     gap: 8px;
     margin-top: 8px;
 }
+
+.limits label { min-width: 0; }
 
 .limits .worker-limit {
     grid-column: 1/-1;

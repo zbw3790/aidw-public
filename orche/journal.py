@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import shutil
 import stat
+from threading import local
 from time import time, sleep
 from uuid import uuid4
 
@@ -53,6 +54,7 @@ class Journal:
 
         self.root = Path(root).resolve()
         self.clocks = {}
+        self._ownership = local()
         self.events = Telemetry(self.root)
 
     @property
@@ -74,7 +76,12 @@ class Journal:
         locks = self.root / "locks"
         locks.mkdir(parents=True, exist_ok=True)
         with lock(locks / (project_key(path) + ".lock"), wait=wait):
-            yield
+            held = getattr(self._ownership, "projects", ())
+            self._ownership.projects = held + (project_key(path),)
+            try:
+                yield
+            finally:
+                self._ownership.projects = held
 
     def new(self, project, task, options, isolated, ident=None, *, plan=False, adaptive=False, metadata=None):
         ident = ident or uuid4().hex
@@ -155,8 +162,19 @@ class Journal:
             return True
         return False
 
+    @contextmanager
     def handoff(self, ident):
-        return lock(self.location(ident) / "handoff.lock", wait=True)
+        with lock(self.location(ident) / "handoff.lock", wait=True):
+            prior = getattr(self._ownership, "run", None)
+            self._ownership.run = ident
+            try:
+                yield
+            finally:
+                self._ownership.run = prior
+
+    def owns_boundary(self, state):
+        return (getattr(self._ownership, "run", None)==state["id"] and
+                project_key(state["project"]) in getattr(self._ownership, "projects", ()))
 
     def stop_marker(self, state, kind="stop"):
         session = state["session"]

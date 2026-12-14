@@ -2,6 +2,7 @@
 from collections import Counter
 from hashlib import sha256
 from statistics import median
+from .settings import turn_limit
 from .telemetry import encoded, scrub
 
 LIMITS = dict(repair=3, dispatch=10, role=2700, step=7200, repeat=2, tick=12)
@@ -44,7 +45,25 @@ def summarize(state, elapsed, thresholds):
                    and r.get("result",{}).get("verdict")=="changes"}
     issues = [x for x in p.get("issues",[]) if x.get("step")==key and not x.get("closed_by") and x["status"] in ("changes","blocked")]
     repeats = Counter(digest([x["stage"],x["status"],x.get("summary")]) for x in issues if x["turn"] in unique)
-    info = dict(step=item, scope=list(scope(state)), revision=p.get("revision"), generation=p.get("generation"),
+    # Count only attributable, settled evidence. File lists and bare exit codes are not milestones.
+    closed = [i["closed_by"] for i in p.get("issues", []) if i.get("step")==key and i.get("closed_by") in unique]
+    tests = set()
+    progress = max(closed, default=0)
+    for row in rows:
+        result = row.get("result", {})
+        proof = result.get("evidence", {})
+        if (row.get("outcome")!="completed" or proof.get("gap") or proof.get("cleanup_effect")=="unverified"
+                or result.get("verdict")!="pass" or row.get("stage")!="test"):
+            continue
+        for cmd in result.get("commands", []):
+            if cmd.get("exit_code")==0 and cmd.get("sequence") in result.get("checks", []) and cmd.get("command"):
+                test = digest([row.get("generation"),cmd["command"]])
+                if test not in tests:
+                    tests.add(test)
+                    progress = max(progress,row["turn"])
+    info = dict(progress_turn=progress or None, open_turns=[x["turn"] for x in issues],
+                quiet_seconds=elapsed+sum(t or 0 for x,t in zip(rows,spans) if x["turn"]>progress),
+                step=item, scope=list(scope(state)), revision=p.get("revision"), generation=p.get("generation"),
                 assignment=p.get("assignment"), open_count=len(issues), issues=issues[-4:],
                 done=[x["id"] for x in p.get("steps",[]) if x["status"]=="passed"][-20:],
                 dispatch=len(rows), role_dispatch=dict(Counter(r["stage"] for r in rows)),
@@ -59,18 +78,20 @@ def summarize(state, elapsed, thresholds):
 
 
 def triggers(stats, limits, live, recent):
-    signals = {}
-    for name, value in (("repair", stats["repairs"]), ("dispatch",stats["dispatch"]),
-                        ("step",stats["seconds"]), ("repeat",stats["repeated"])):
-        if value is not None and value >= limits[name]:
-            signals[name] = int(value//limits[name])
+    """One complexity crossing, independent of successive multiples."""
+    result = {}
+    if any(stats.get(k) is not None and stats[k]>=limits[name] for k,name in
+           (("repairs","repair"),("dispatch","dispatch"),("seconds","step"),("repeated","repeat"))):
+        if stats["open_count"] or not stats.get("progress_turn") or stats.get("quiet_seconds",0)>=limits["step"]:
+            result["complexity"]=True
     if live and stats["current_seconds"]>=stats["role_threshold"]:
-        signals["role"] = int(stats["current_seconds"]//stats["role_threshold"])
-    if recent.get("environment"):
-        signals["environment"] = recent["environment"]["fingerprint"]
+        result["role"]=True
+    if isinstance(env:=recent.get("environment"),dict):
+        # Keep the failing operation distinct, ignore changing stderr, timestamps and process IDs.
+        result["environment"]=digest([env.get(k) for k in ("stage","category","code","command")])
     if recent.get("consecutive",0)>=limits["repeat"]:
-        signals["failure"] = recent["failure"]
-    return signals
+        result["failure"]=recent["failure"]
+    return result
 
 
 def target(state):
@@ -85,7 +106,7 @@ def target(state):
 def evidence(state, stats, recent):
     rows = state["history"][-5:]
     return scrub(dict(task=state["task"][:3000], plan="PLAN.md / plan-updates", stats=stats,
-                      recent=recent, remaining=state["options"]["turns"]-spent(state)-1,
+                      recent=recent, remaining=remaining(state, reserve=1),
                       previous=[dict(turn=r["turn"], stage=r["stage"], result=(r.get("result") or {}).get(
                           "summary",r.get("reason")), outcome=r["outcome"], usage=r.get("model",{}).get("cli_usage"),
                           log=f"turn-{r['turn']}.jsonl") for r in rows]), 1200)
@@ -93,4 +114,15 @@ def evidence(state, stats, recent):
 
 def spent(state):
     return state["turns"]+len(state.get("observations",[]))
+
+
+def remaining(state, *, reserve=0):
+    """Unbounded is None. A checkpoint Observer leaves one slot for the main workflow."""
+    cap = turn_limit(state["options"])
+    return None if cap is None else max(0, cap - spent(state) - reserve)
+
+
+def budget_label(state):
+    limit = turn_limit(state["options"])
+    return f"{spent(state)}/{limit if limit is not None else '不限'}"
 

@@ -18,6 +18,7 @@ from .attachments import check_path, sha256_stream, verify
 from .journal import RunError
 from .plans import revisions
 from .runtime import build
+from .signals import budget_label
 from .settings import read_json, write_bytes, write_json
 from .settlement import workspace_stamp
 from .usage import breakdown, run_rows
@@ -144,6 +145,8 @@ class Deliveries:
                            if row.get("outcome") in {"completed", "recovered"} and row.get("controller")), None)
         conclusion = excerpt(final.get("summary") or state.get("note"), 6500) or "未记录"
         basis = excerpt(final.get("basis"), 6500) or "未记录单独依据，参见步骤及回合证据"
+        if final.get("basis") and len(final["basis"])>6500 or len(final.get("summary",""))>6500:
+            basis+="\n\n长回执仅展示摘要。请在原运行核查最终回合完整依据与限制，字段索引见交付回合记录。"
         goal = excerpt(progress.get("goal"), 1800) or "见 PLAN.md"
         plan_source = "见 evidence/materials.json 与 originals/" if materials else (
             "运行绑定的 PLAN.md" if state.get("plan_document") else "运行绑定的直接任务")
@@ -182,7 +185,7 @@ class Deliveries:
             f"## 总体裁定与依据\n{conclusion}\n\n{basis}\n\n"
             f"## 实际步骤与规划来源\n{accepted}\n\n"
             f"## 工种记录与失败\n" + "\n".join(role_lines + (problems or ["- 未记录失败或待处置回执。"])) +
-            f"\n\n主回合 {state['turns']}，观察 {len(state.get('observations', []))}，共享回合 {state['turns']+len(state.get('observations', []))}，业务返修 {state['repairs']}。实际开发时长 {elapsed}（含调度与结算，排除暂停），"
+            f"\n\n主回合 {state['turns']}，观察 {len(state.get('observations', []))}，共享回合 {budget_label(state)}，业务返修 {state['repairs']}。实际开发时长 {elapsed}（含调度与结算，排除暂停），"
             f"Agent 已记录累计用时 {shown(totals['seconds'])} 秒。计量覆盖与未知项见 [用量](evidence/usage.json)。"
             "\n\n[回合证据](evidence/turns.json)包含正式回执摘要、验证序号及实际退出码。"
             "Developer 自检与独立审查、独立测试分别记录。"
@@ -369,6 +372,7 @@ def turn_record(row):
         **{key: row.get(key) for key in ("turn", "source_turn", "stage", "step_id", "outcome", "failure_kind",
                                          "revision", "generation", "decision_applied", "superseded_by_update")},
         "summary": excerpt(output.get("summary") or row.get("reason")),
+        "local_unabridged":row.get("long_fields"),"text_check":row.get("text_check"),
         "verdict": output.get("verdict"), "action": output.get("action"), "basis": excerpt(output.get("basis")),
         "checks": checks, "commands": [{"sequence": item.get("sequence"), "exit_code": item.get("exit_code")}
                                       for item in selected],
