@@ -4,4 +4,4 @@
 
 [简体中文](README.md) · [English](README.en.md) · [Apache-2.0](LICENSE)
 
-[v0.7.3 接入指南](docs/AIDW-Development-Method-and-Project-Onboarding-v0.7.3.md)
+[v0.7.4 接入指南](docs/AIDW-Development-Method-and-Project-Onboarding-v0.7.4.md)

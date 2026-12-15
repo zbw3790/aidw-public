@@ -4,13 +4,13 @@
 
 **从规划到交付，让工程开发自主推进。**
 
-[English](README.en.md) · [Apache-2.0](LICENSE) · [开发方法与新项目接入指南](docs/AIDW-Development-Method-and-Project-Onboarding-v0.7.3.md) · [下载中文完整指南](https://raw.githubusercontent.com/zbw3790/aidw-public/v0.7.3/docs/AIDW-Development-Method-and-Project-Onboarding-v0.7.3.md) · [合成示例](examples/measurements/README.md) · [源码身份](docs/SOURCE.md)
+[English](README.en.md) · [Apache-2.0](LICENSE) · [开发方法与新项目接入指南](docs/AIDW-Development-Method-and-Project-Onboarding-v0.7.4.md) · [下载中文完整指南](https://raw.githubusercontent.com/zbw3790/aidw-public/main/docs/AIDW-Development-Method-and-Project-Onboarding-v0.7.4.md) · [合成示例](examples/measurements/README.md) · [源码身份](docs/SOURCE.md)
 
 AIDW 是在 Windows 本机运行的工程开发工作台。你可以从一个想法开始讨论，把确定的需求写进 Markdown 计划，交给 Codex 分步开发，再通过实际修改、命令和测试记录验收阶段成果。
 
 ## 从一个全新开发对话开始
 
-1. **下载指南。** 打开[简体中文完整指南](docs/AIDW-Development-Method-and-Project-Onboarding-v0.7.3.md)，在 GitHub 选择 **Download raw file**，或打开 [Raw 原文](https://raw.githubusercontent.com/zbw3790/aidw-public/v0.7.3/docs/AIDW-Development-Method-and-Project-Onboarding-v0.7.3.md) 另存为 `.md` 文件。[v0.7.3 源码 ZIP](https://github.com/zbw3790/aidw-public/archive/refs/tags/v0.7.3.zip) 的 `docs/` 目录也包含该文件。
+1. **下载指南。** 打开[简体中文完整指南](docs/AIDW-Development-Method-and-Project-Onboarding-v0.7.4.md)，在 GitHub 选择 **Download raw file**，或打开 [Raw 原文](https://raw.githubusercontent.com/zbw3790/aidw-public/main/docs/AIDW-Development-Method-and-Project-Onboarding-v0.7.4.md) 另存为 `.md` 文件。[main 源码 ZIP](https://github.com/zbw3790/aidw-public/archive/refs/heads/main.zip) 的 `docs/` 目录也包含该文件。
 2. **建立规划对话。** 上传这一份文档，粘贴下方提示词。对话无需访问仓库即可阅读本地下载的指南。阅读指南不会授予工程执行权，也无需把真实业务源码上传到公开仓库。
 3. **确定第一阶段。** 讨论产品目标、约束、技术路线和长期 Roadmap。确认阶段范围和验收要求后，请主规划输出 `PLAN.md` 或阶段 ZIP。第 5.3 节提供计划模板，第 12 节提供完整的主规划及本地接入提示词。
 4. **交给本机执行。** 在工作台接入工程，打开「计划与开发」，选择「导入 Markdown」或「导入阶段计划包」。核对工作目录、额度和验收要求后启动，由本机工种自主实施。
@@ -26,21 +26,21 @@ AIDW 是在 Windows 本机运行的工程开发工作台。你可以从一个想
 
 ## Windows 安装与启动
 
-建议固定到 [v0.7.3 稳定源码标签](https://github.com/zbw3790/aidw-public/tree/v0.7.3)。它包含 Apache-2.0 许可文本。正式产品 Release 仍为 v0.1。
+当前源码为 **v0.7.4**。请记录实际提交并按 [SOURCE.md](docs/SOURCE.md) 核对运行摘要。正式产品 Release 仍为 v0.1。
 
 准备 Python 3.12 或更高版本、浏览器和官方 Codex CLI，使用自己的账户登录。已安装 Git 时可在 PowerShell 执行以下命令。已有有效登录时可跳过 `codex login`。
 
 ```powershell
 git clone https://github.com/zbw3790/aidw-public.git
 Set-Location .\aidw-public
-git checkout --detach v0.7.3
+git rev-parse HEAD
 python --version
 codex --version
 codex login
 .\Orchestrator.cmd
 ```
 
-也可直接解压 [v0.7.3 源码 ZIP](https://github.com/zbw3790/aidw-public/archive/refs/tags/v0.7.3.zip)，双击 `Orchestrator.cmd`。
+也可直接解压 [main 源码 ZIP](https://github.com/zbw3790/aidw-public/archive/refs/heads/main.zip)，双击 `Orchestrator.cmd`。
 
 启动器优先使用 `py.exe -3`，找不到该启动器时使用 `python.exe`。请核对实际选中的 Python 版本。核心使用标准库，PDF 文本读取可在对应环境中选装 `pypdf`。业务工程所需的 SDK、编译器和依赖需另行准备。
 
@@ -61,11 +61,11 @@ $env:AIDW_M2R_HOME = Join-Path $env:TEMP ("aidw-trial-" + [guid]::NewGuid())
 
 **v0.7.2 · 让复查跟随进展。** 六个角色分工不变。Observer 结合未决问题、实际进展与异常判断何时介入。普通复查默认间隔 30 分钟，最短 20 分钟，按有效工作时间计算。普通意见在下一自然规划点处理，不强制重跑 Planner。紧急风险仍须核查。按风险安排审查，返修后优先复核差异，复用仍然有效的证据。长回执可查归档，Run 内保持 CLI 选择稳定。顶部保留实际耗时，已移除 ETA。主线仍串行执行。
 
-**v0.7.3 · 保全失败现场后复验。** 只有 Windows 本机原工程显式登记一个共享槽、配置工作数据根、使用 `manual` Tester 且所有使用者遵守同一独占锁时才能交接。项目槽租约和 AIDW 受管测试对象各有身份。程序核验退出、授权、输入、引用及证据后在同卷同父目录更名并记录映射。旧测试和临时对象固定为 HELD，不删除、不自动释放。复验使用新租约，旧失败结论保留。核验预算为 45 秒、50,000 条、1 GiB 摘要输入。超限、未知占用或证据不全会保护性暂停。请按[指南第 7.4 节](docs/AIDW-Development-Method-and-Project-Onboarding-v0.7.3.md)接入，勿按同名迁移旧现场。回退时还原匹配版本、完整数据检查点、工程和工作资源。
+**v0.7.4 · 独立测试目录。** 配置工作数据根后，`manual` 模式为每轮 Tester 分配独立工作目录，路径见 `AIDW_TEST_ROOT`。历史失败现场可以原地保留。旧版已绑定共享槽的 Run 用原版本收尾，迁移测试入口后再撤下旧声明。详见[指南第 7.4 节](docs/AIDW-Development-Method-and-Project-Onboarding-v0.7.4.md)。
 
 长期目标是以本地持久化知识跨会话接续工作，逐步独立于具体模型和 Agent 框架。当前仍需官方 Codex CLI 和自行准备的 Python 环境。
 
-## v0.7.3 的模型选择与进度查看
+## v0.7.4 的模型选择与进度查看
 
 新阶段默认使用已保存的日常模型。引用前序成果时会保留本阶段草稿中明确改过的选项。打开「模型对照」可区分日常值、Run 配置和实际向 CLI 请求的模型与推理强度。缺少提供方证据时，路由显示未知。
 
@@ -75,7 +75,7 @@ $env:AIDW_M2R_HOME = Join-Path $env:TEMP ("aidw-trial-" + [guid]::NewGuid())
 
 后台主线按顺序工作。Observer 平时休眠，在长回合、重复失败或环境异常等事件出现时可以并行只读分析，包括观察 Planner。建议仅适用于匹配的现场，控制器串行结算，Planner 说明采纳与否。文件只读仍可能联网。发现关键路径拒写时，以实际工种的命令和访问记录为准。部分 Windows 转义路径可能缺少结构化记录，请检查原始输出。
 
-[v0.7.3](https://github.com/zbw3790/aidw-public/tree/v0.7.3) · [v0.6.0 历史指南](docs/AIDW-Development-Method-and-Project-Onboarding-v0.6.0.md)
+[main](https://github.com/zbw3790/aidw-public/tree/main) · [v0.6.0 历史指南](docs/AIDW-Development-Method-and-Project-Onboarding-v0.6.0.md)
 
 ## 运行中如何协作
 

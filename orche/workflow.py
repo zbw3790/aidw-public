@@ -4,7 +4,7 @@ from pathlib import Path
 from time import time
 from uuid import uuid4
 
-from . import receipt_notes, network, recovery, steps, proposal, observer, signals, health, test_slots
+from . import receipt_notes, network, recovery, steps, proposal, observer, signals, health
 from .journal import RunError
 from .knowledge import Knowledge, fact_rows, preview
 from .plans import consume
@@ -168,10 +168,12 @@ def prompt(state, *, command_log=None, network_context=None, skill_context=None,
             material["提案纠正（最新错误与前序错误分列）"] = feedback
         if state.get("git_diagnostic"):
             material["Git 最近写入故障（只读观察，不代表本轮已修复）"] = state["git_diagnostic"]
-    if state.get("slot_handoff") and stage in (*steps.PLANNER,"accept","test"):
-        material["共享测试槽（控制器核验）"] = state["slot_handoff"]
-        material["使用范围"] = ("可用只表示上次交接后已独占复查，使用新对象重新取锁。保留原失败裁定。"
-            "仅复用候选、输入与环境一致的已证部分，失败或未知项仍需独立核验。")
+    binding = state.get("work_binding") or {}
+    if (binding.get("profile") or {}).get("test") == "manual" and stage in (*steps.PLANNER,"accept","test"):
+        material["独立测试目录"] = (
+            "每次测试的当前工作目录独立。旧目录存在、HELD 或 .aidw-retain 只保护原件。"
+            "使用新目录时无需扫描、改名或交接历史目录。按需从已退出且身份明确的快照复制验证输入，"
+            "禁止共写同一存档。确有共享服务、端口或外部设备时仍需核实实际占用。")
     if state.get("preceding_stage") and stage in steps.PLANNER:
         material["同工程前序阶段（按需核查）"] = state["preceding_stage"]
         material["前序适用范围"] = ("当前实际工作区为新开发基线。前序为内部完成，外部验收未知。"
@@ -646,10 +648,7 @@ def _drive(journal, state, worker, notify, started, should_stop, network_context
                         state["stage"] = "plan"
             if adaptive:
                 consume(journal, state)
-            cancelled = lambda: stop_requested() or pause_marker.exists()
-            if block := test_slots.boundary(journal,state,cancelled):
-                return pause(journal,state,block,"slot_handoff")
-            if cancelled():
+            if stop_requested() or pause_marker.exists():
                 return pause(journal,state,"已在调度前停止。","checkpoint" if pause_marker.exists() else "stop")
             if signals.remaining(state) == 0:
                 return pause(journal, state, "已达到共享回合上限。可编辑本 Run 参数，选择不限或提高额度后继续。", "turn_budget")
@@ -664,31 +663,20 @@ def _drive(journal, state, worker, notify, started, should_stop, network_context
             resources = None
             managed = None
             resource_facts = None
-            attempt = slot_grant = None
-            if state.get("work_binding"):
-                if stage=="test" and state["work_binding"].get("slot"):
-                    try:
-                        attempt=test_slots.prepare(journal.workspaces,state,cancelled)
-                    except (OSError,ValueError,KeyError,TypeError,AttributeError,RecursionError) as error:
-                        reason,detail=test_slots.protected(error)
-                        state["slot_admission"]={"status":reason,"message":detail,"turn":state["turns"]+1,
-                            "slot":state["work_binding"]["slot"]["spec"]["slot"],"run":state["id"]}
-                        return pause(journal,state,"测试槽预检 "+reason+"："+detail,"slot_admission")
-                    state.pop("slot_admission",None)
-                try:
+            try:
+                if stage == "test" and not state.get("work_binding"):
+                    journal.workspaces.check_test_entry(state)
+                elif state.get("work_binding"):
                     journal.workspaces.admission(state)
                     if stage in network.WRITE_STAGES:
                         resources = journal.workspaces.prepare(state, stage, state["turns"] + 1)
                         managed = journal.workspaces.worker_paths(state, stage, resources)
                         resource_facts = journal.workspaces.worker_facts(resources)
-                        if attempt and managed:
-                            slot_grant=test_slots.grant(journal.workspaces,state,resources,attempt)
-                            managed[3]["AIDW_SLOT_GRANT"]=json.dumps(slot_grant,separators=(",",":"))
                         if managed is None:
                             raise RunError("无法核验新工种的受管目录。")
                         state.setdefault("work_roles", {})[stage] = resources
-                except (OSError, ValueError) as error:
-                    return pause(journal, state, str(error), "workspace_storage")
+            except (OSError, ValueError) as error:
+                return pause(journal, state, str(error), "workspace_storage")
             state["turns"] += 1
             pending = {"stage": stage, "turn": state["turns"], "process": None, "started_at": time(),
                        "revision": state.get("plan_revision", 0),
@@ -696,8 +684,6 @@ def _drive(journal, state, worker, notify, started, should_stop, network_context
                        "model": {"selected": selection["model"], "effort": selection["effort"]}}
             if resources:
                 pending.update(work_resources=resources, work_facts=resource_facts)
-                if slot_grant:
-                    pending["slot_grant"]=slot_grant
             if adaptive:
                 active = state["progress"]
                 pending.update(step_id=active["current"], actual_revision=active["revision"], generation=active["generation"],

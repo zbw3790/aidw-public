@@ -9,7 +9,6 @@ from time import monotonic, sleep, time
 from uuid import uuid4
 
 from .journal import RunError, lock, project_key
-from . import test_slots
 from .resource_tree import erase, inventory
 from .resource_lifecycle import ResourceLifecycle
 from .settings import read_json, write_json
@@ -108,10 +107,7 @@ class WorkspaceManager(ResourceLifecycle):
         if overlap(root, project):
             raise StorageBlocked("工程路径与工作数据根重叠。")
         profile = input_profile(project)
-        binding = {"root": str(root), "identity": identity(root), "profile": profile}
-        if slot := test_slots.contract(project, profile):
-            binding["slot"] = slot
-        return binding
+        return {"root": str(root), "identity": identity(root), "profile": profile}
 
     def conflicts(self, project):
         config = self.settings()
@@ -320,7 +316,16 @@ class WorkspaceManager(ResourceLifecycle):
                         return row.copy()
         return self.allocate(state, kind, key, turn, facts)
 
+    @staticmethod
+    def check_test_entry(state):
+        if (state.get("work_binding") or {}).get("slot"):
+            raise StorageBlocked("此 Run 绑定旧共享槽，请用原版本完成该 Run，保留已有记录。")
+        if os.path.lexists(Path(state["project"]) / ".aidw-test-slot.json"):
+            raise StorageBlocked("测试入口声明使用旧共享槽。迁移入口后撤下该声明，再运行测试。")
+
     def prepare(self, state, stage, turn):
+        if stage == "test":
+            self.check_test_entry(state)
         self.request_sweep()
         profile = state["work_binding"]["profile"]
         project = Path(state["workspace"])
@@ -423,7 +428,7 @@ class WorkspaceManager(ResourceLifecycle):
             else:
                 temporary = self.payload(disposable)
         writable = [temporary] if temporary != cwd else []
-        env = {}
+        env = {"AIDW_TEST_ROOT": str(payload)} if stage == "test" else {}
         base = rows.get(roles.get("base"))
         if base:
             if (base["kind"] != "base" or base["run"] != state["id"] or base["turn"] != main["turn"]

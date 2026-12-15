@@ -210,7 +210,7 @@ def check(executable, version, stage, workspace, choice, env, stop, *, urls=DEFA
 def role_environment(stage, workspace, directory, *, create=False, managed=None):
     env = os.environ.copy()
     for key in tuple(env):
-        if key.casefold()=="aidw_slot_grant":
+        if key.casefold() in {"aidw_slot_grant", "aidw_test_root", "aidw_test_base"}:
             env.pop(key)
     env.update(PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
     if stage=="observer" and create:
