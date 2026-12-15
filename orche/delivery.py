@@ -12,6 +12,7 @@ import subprocess
 from time import time
 from zipfile import BadZipFile, ZIP_DEFLATED, ZipFile, ZipInfo
 
+from . import stage_storage
 from .active_time import value as actual_time
 from .attachment_reader import member
 from .attachments import check_path, sha256_stream, verify
@@ -211,6 +212,9 @@ class Deliveries:
             f"\n\n{'已附绑定的长期规划材料，见 materials.json。' if materials else '未提供阶段计划包的长期背景或路线。'}\n"
         )
         documents["PLAN_UPDATES.md"] = updates
+        if state.get("storage_start"):
+            stage_storage.attach(self.journal, state, documents, historical=historical)
+            documents["START_HERE.md"] += "\n- [阶段存储实测与未覆盖范围](STORAGE_REPORT.md)\n"
         skill_turns = []
         for row in history:
             if not row.get("skills_usage"):

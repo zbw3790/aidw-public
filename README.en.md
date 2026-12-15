@@ -4,13 +4,13 @@
 
 **Autonomous engineering, from planning to delivery.**
 
-[简体中文](README.md) · [Apache-2.0](LICENSE) · [Development method & project onboarding (中文)](docs/AIDW-Development-Method-and-Project-Onboarding-v0.7.4.md) · [Download guide](https://raw.githubusercontent.com/zbw3790/aidw-public/main/docs/AIDW-Development-Method-and-Project-Onboarding-v0.7.4.md) · [Example](examples/measurements/README.md) · [Source identity](docs/SOURCE.md)
+[简体中文](README.md) · [Apache-2.0](LICENSE) · [Development method & project onboarding (中文)](docs/AIDW-Development-Method-and-Project-Onboarding-v0.7.5.md) · [Download guide](https://raw.githubusercontent.com/zbw3790/aidw-public/main/docs/AIDW-Development-Method-and-Project-Onboarding-v0.7.5.md) · [Example](examples/measurements/README.md) · [Source identity](docs/SOURCE.md)
 
 AIDW is a local Windows workbench for software projects that span many Codex turns. Bring a goal or a Markdown plan, watch the work unfold, and inspect the tests and decisions that led to each stage delivery. The workbench UI is in Simplified Chinese.
 
 ## Start a new project with an AI planning conversation
 
-1. Open the [full guide in Simplified Chinese](docs/AIDW-Development-Method-and-Project-Onboarding-v0.7.4.md). Choose **Download raw file** on GitHub, or open [Raw](https://raw.githubusercontent.com/zbw3790/aidw-public/main/docs/AIDW-Development-Method-and-Project-Onboarding-v0.7.4.md) and save it as a `.md` file. The [main source ZIP](https://github.com/zbw3790/aidw-public/archive/refs/heads/main.zip) also includes it under `docs/`.
+1. Open the [full guide in Simplified Chinese](docs/AIDW-Development-Method-and-Project-Onboarding-v0.7.5.md). Choose **Download raw file** on GitHub, or open [Raw](https://raw.githubusercontent.com/zbw3790/aidw-public/main/docs/AIDW-Development-Method-and-Project-Onboarding-v0.7.5.md) and save it as a `.md` file. The [main source ZIP](https://github.com/zbw3790/aidw-public/archive/refs/heads/main.zip) also includes it under `docs/`.
 2. Attach that one file to a fresh planning conversation and paste the prompt below. The planner can read the downloaded guide without repository access. Keep private source out of the public repo. Sharing the guide grants no permission to run commands.
 3. Discuss the goal, trade-offs, roadmap and a testable first stage. After you confirm the scope, ask for `PLAN.md` or a stage ZIP. Section 5.3 has a reusable plan template. Section 12 includes longer prompts for planning and local setup.
 4. Register your project in the local workbench. Open **计划与开发** (Planning and development) and import Markdown or the stage package. Check the workspace, budget and acceptance criteria before starting. The local agents then carry out the agreed work.
@@ -26,7 +26,7 @@ assess the actual changes and test evidence, flag gaps and recommend the next st
 
 ## Install on Windows
 
-This source tree contains **v0.7.4**. Record the Git commit and check the runtime digest in [SOURCE.md](docs/SOURCE.md). The formal product release remains v0.1.
+This source tree contains **v0.7.5**. Record the Git commit and check the runtime digest in [SOURCE.md](docs/SOURCE.md). The formal product release remains v0.1.
 
 Use Python 3.12 or later, a browser and the official Codex CLI. Sign in with your own account. From PowerShell with Git installed, run the following commands. Skip `codex login` if already signed in.
 
@@ -61,11 +61,13 @@ Open **模型与运行** (Models and runs), choose **刷新目录** (Refresh cat
 
 **v0.7.2 · Reviews follow progress.** The six roles remain. Observer considers open issues, progress and actual anomalies. Routine follow-ups default to 30 minutes of active work with a 20-minute minimum. Ordinary advice waits for the next natural planning point without forcing Planner to repeat a turn. Urgent risks still require review. Schedule reviews by risk, check the delta after repairs and reuse valid evidence. Long receipts are archived. CLI selection stays stable within a run. The UI shows elapsed time and has removed ETA. Mainline development remains serial.
 
-**v0.7.4 · Independent test directories.** With managed storage and a `manual` Tester, each attempt gets its own working directory in `AIDW_TEST_ROOT`. Retained failures can stay in place. For projects that used shared slots, finish any bound runs with the previous version, migrate the test entry point, then retire the old declaration. See [section 7.4](docs/AIDW-Development-Method-and-Project-Onboarding-v0.7.4.md).
+**v0.7.5** Build a usable path first, batch related checks and reuse evidence that still applies. If one task stalls, continue independent work. New stages include `STORAGE_REPORT.md` and `evidence/storage.json` in the delivery archive. Incomplete totals remain unknown. Less than 20 GB free prompts a review and never triggers deletion.
+
+**v0.7.4 · Independent test directories.** With managed storage and a `manual` Tester, each attempt gets its own working directory in `AIDW_TEST_ROOT`. Retained failures can stay in place. For projects that used shared slots, finish any bound runs with the previous version, migrate the test entry point, then retire the old declaration. See [section 7.4](docs/AIDW-Development-Method-and-Project-Onboarding-v0.7.5.md).
 
 The long-term goal is to keep authoritative project knowledge locally across sessions, models and agent frameworks. Today you still need the official Codex CLI and your own Python installation.
 
-## Choosing models and tracking progress in v0.7.4
+## Choosing models and tracking progress in v0.7.5
 
 A new stage starts with your saved daily models. Linking a previous stage brings its work forward and keeps your explicit draft edits. To see which model ran, open **模型对照**. Daily preferences, run settings and the model and reasoning effort requested from the CLI are separate. Provider routing stays unknown without provider evidence.
 

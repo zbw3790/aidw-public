@@ -90,6 +90,8 @@ class Journal:
         binding = self.workspaces.binding(project)
         if folder.exists():
             raise RunError("该编号的运行目录已存在。")
+        from . import stage_storage
+        initial = stage_storage.sample(self, {"id": ident, "project": str(project), "work_binding": binding})
         resource = None
         inputs = None
         if isolated and binding:
@@ -103,6 +105,7 @@ class Journal:
                  "isolated": isolated, "task": task, "options": options, "status": "PAUSED", "stage": "plan",
                  "turns": 0, "repairs": 0, "failures": 0, "note": "", "pending": None,
                  "results": {}, "history": [], "created_at": time(), "active_time": {"seconds": 0, "partial": False}}
+        state["storage_start"] = initial
         if metadata:
             state.update(metadata)
         if binding:

@@ -45,7 +45,7 @@ def allocated(path, info):
         close(handle)
 
 
-def measure(root, *, max_entries=25_000, seconds=2, stop=lambda: False, seen=None):
+def measure(root, *, max_entries=25_000, seconds=2, stop=lambda: False, seen=None, require_identity=False):
     seen = set() if seen is None else seen
     at, deadline = time(), monotonic() + seconds
     logical = physical = count = skipped = 0
@@ -71,6 +71,9 @@ def measure(root, *, max_entries=25_000, seconds=2, stop=lambda: False, seen=Non
             elif stat.S_ISREG(info.st_mode):
                 logical += info.st_size
                 key = (info.st_dev, info.st_ino)
+                if require_identity and not info.st_ino:
+                    skipped += 1
+                    continue
                 if key not in seen or not info.st_ino:
                     size = allocated(path, info)
                     if size is None:
